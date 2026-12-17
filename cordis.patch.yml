@@ -1,0 +1,6 @@
+- insert:
+    - id: codex-subagent
+      name: 'dsh-codex-subagent'
+      config:
+        port: 47821
+        dashboard: true

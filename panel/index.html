@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>任务 · DSH Codex Subagent</title>
+    <link rel="stylesheet" href="?asset=style.css" />
+    <script type="module" src="?asset=app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <b
+          ><svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+            <rect width="24" height="24" rx="7" fill="#2f6fed" />
+            <g fill="none" stroke="white" stroke-width="1.8">
+              <path d="M5 12h4m6 0h4" />
+              <circle cx="12" cy="12" r="3" />
+              <circle cx="5" cy="12" r="1" />
+              <circle cx="19" cy="12" r="1" />
+            </g></svg
+          >DSH Codex Subagent</b
+        >
+        <nav aria-label="导航">
+          <button data-page="runs" aria-current="page">任务</button><button data-page="usage">用量</button
+          ><button data-page="settings">模型分工</button>
+        </nav>
+        <small id="sync" aria-live="polite">正在连接…</small>
+      </div>
+    </header>
+    <main>
+      <p id="error" role="alert" hidden></p>
+      <section id="runs">
+        <div class="head">
+          <h1>任务调度</h1>
+          <button id="refresh">刷新</button>
+        </div>
+        <div class="filters">
+          <input id="query" type="search" placeholder="搜索任务、项目或模型" aria-label="搜索任务、项目或模型" />
+          <select id="phase" aria-label="任务状态">
+            <option value="">所有状态</option>
+          </select>
+        </div>
+        <div id="flows"></div>
+        <div class="head">
+          <h2>执行记录</h2>
+          <small id="count"></small>
+        </div>
+        <div id="workers"></div>
+      </section>
+      <section id="usage" hidden>
+        <h1>用量与费用</h1>
+        <p id="daily"></p>
+        <div id="breakdown"></div>
+        <div id="quotaOptions" hidden>
+          <select id="provider" aria-label="供应商"></select>
+          <button id="quota">通过 dsh-quota-meter 查询余额</button>
+          <p id="remaining" role="status"></p>
+        </div>
+        <p>按保留的任务统计。今日费用以 UTC 日期结算，未配置价格的用量不计入预估费用。</p>
+      </section>
+      <section id="settings" hidden>
+        <h1>模型分工</h1>
+        <p>连接 Codex 后，开发任务按项目分工执行。已派发的任务保留原执行者。</p>
+        <section id="hooks" aria-labelledby="hookTitle">
+          <div class="head">
+            <div class="hookTitle">
+              <h2 id="hookTitle">Codex Hook</h2>
+              <span id="hookState" class="phase" role="status">检查中</span>
+            </div>
+            <div class="actions">
+              <button id="checkHooks" type="button">检查状态</button>
+              <button id="installHooks" type="button" class="primary" disabled>一键配置</button>
+              <button id="removeHooks" type="button" class="danger" hidden>移除</button>
+            </div>
+          </div>
+          <p id="hookHelp"></p>
+          <details>
+            <summary>配置范围与权限</summary>
+            <p>
+              在本机 Codex 用户目录的 hooks.json 中添加 UserPromptSubmit 和
+              PreToolUse，保留已有配置并备份原文件。脚本只向本机桥发送工作目录与事件名称，不发送对话或命令。移除只会撤销本插件的
+              Hook。
+            </p>
+            <p>
+              请先连接 DSH 的 MCP 服务。首次配置或更新后，在 Codex 设置 → Hooks 中检查并信任这两项，或在 CLI 中打开
+              /hooks。若未收到调用，请检查连接与信任状态并新建会话。
+            </p>
+          </details>
+        </section>
+        <form id="profile">
+          <div class="scope">
+            <label>应用范围<input id="project" placeholder="全部项目，或输入项目绝对路径" /></label
+            ><button id="load" type="button">读取配置</button>
+          </div>
+          <fieldset>
+            <legend>编排模式</legend>
+            <div class="modes">
+              <label><input type="radio" name="mode" value="off" />关闭</label>
+              <label><input type="radio" name="mode" value="manual" />手动</label>
+              <label><input type="radio" name="mode" value="auto" checked />自动</label>
+              <label><input type="radio" name="mode" value="strict" />强制</label>
+            </div>
+            <p id="modeHelp" aria-live="polite"></p>
+          </fieldset>
+          <fieldset>
+            <legend>方案与验收</legend>
+            <label
+              >负责人<select id="leader">
+                <option value="caller">当前主会话（Codex）</option>
+                <option value="model">指定 DSH 模型</option>
+              </select></label
+            >
+            <div id="planner"></div>
+          </fieldset>
+          <fieldset>
+            <legend>执行</legend>
+            <p>每项任务选择一个 DSH 模型。返工沿用原会话。</p>
+            <div id="executor"></div>
+          </fieldset>
+          <details>
+            <summary>高级设置 · 按任务分配模型、并发与返工</summary>
+            <p>
+              留空时使用默认执行池。选模失败或模型在输出、调用工具前明确返回限流等服务错误时，依次尝试其他候选和备用模型。
+            </p>
+            <div id="routes"></div>
+            <div class="pair">
+              <label>并发上限<input id="concurrency" type="number" min="1" max="32" required /></label
+              ><label>最多返工次数<input id="revisions" type="number" min="0" max="5" required /></label>
+            </div>
+            <label class="check"><input type="checkbox" id="independent" />验收前增加独立审查</label>
+            <label class="check"><input type="checkbox" id="escalate" />返工达到上限时，允许难题模型再尝试一次</label>
+          </details>
+          <div class="actions">
+            <button class="primary" id="save">保存分工</button><span role="status" id="notice"></span>
+          </div>
+        </form>
+        <datalist id="models"></datalist>
+      </section>
+    </main>
+    <dialog id="detail" aria-labelledby="detailTitle">
+      <div class="head">
+        <h2 id="detailTitle">任务详情</h2>
+        <button id="dismiss">关闭</button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+  </body>
+</html>

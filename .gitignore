@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tgz
+.dsh-codex-subagent-backups/
+.DS_Store
+.playwright-cli/
+output/playwright/
+output/test-results.txt
+output/test-node22.txt
+output/dsh-subagent-bridge-*.tgz

@@ -1,0 +1,90 @@
+{
+  "name": "dsh-codex-subagent",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "TypeScript DeepSeek Harness subagent bridge for Codex: MCP server, CLI, worktrees, workflows, permissions and Codex-routed approvals.",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek",
+    "harness",
+    "mcp",
+    "bridge",
+    "codex",
+    "subagent",
+    "cli"
+  ],
+  "author": "Dogtiti",
+  "contributors": [
+    "dsh-codex-subagent contributors"
+  ],
+  "license": "MIT",
+  "homepage": "https://gitea.51mars.com/pqc/dsh-codex-subagent",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@gitea.51mars.com/pqc/dsh-codex-subagent.git"
+  },
+  "bin": {
+    "dsh-codex-subagent": "./dist/src/cli.js",
+    "dsh-subagent": "./dist/src/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./client": "./dist/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "dist/**",
+    "panel/*",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "skills/*/SKILL.md",
+    "README.md",
+    "README.zh-CN.md",
+    "ORCHESTRATION.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "dsh": "^0.2.1-0 || ^0.3.0-rc.1"
+  },
+  "scripts": {
+    "clean": "node scripts/build.mjs --clean-only",
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test \"test/*.test.mjs\"",
+    "test:unit": "node --test \"test/*.test.mjs\"",
+    "pack:release": "npm run build && node integration/pack.mjs",
+    "test:compat": "node integration/runtime-matrix.mjs",
+    "test:codex": "node --test integration/codex-runtime.mjs",
+    "prepack": "npm run build"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "bugs": {
+    "url": "https://gitea.51mars.com/pqc/dsh-codex-subagent/issues"
+  },
+  "dependencies": {
+    "commander": "^14.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

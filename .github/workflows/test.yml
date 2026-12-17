@@ -1,0 +1,23 @@
+name: Bridge compatibility
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - run: |
+          mkdir -p output/validation
+          npm run --silent pack:release
+          tar -xzf output/dsh-subagent-bridge-*.tgz -C output/validation
+          BRIDGE_PACKAGE=output/validation/package node --test test/instance.test.mjs
+      - if: matrix.node == 24
+        run: BRIDGE_PACKAGE=output/validation/package npm run test:compat
