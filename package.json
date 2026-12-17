@@ -13,15 +13,16 @@
     "subagent",
     "cli"
   ],
-  "author": "Dogtiti",
+  "author": "pqcqaq",
   "contributors": [
+    "Dogtiti (original dsh-subagent-bridge)",
     "dsh-codex-subagent contributors"
   ],
   "license": "MIT",
-  "homepage": "https://gitea.51mars.com/pqc/dsh-codex-subagent",
+  "homepage": "https://github.com/pqcqaq/dsh-codex-subagent#readme",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@gitea.51mars.com/pqc/dsh-codex-subagent.git"
+    "url": "git+https://github.com/pqcqaq/dsh-codex-subagent.git"
   },
   "bin": {
     "dsh-codex-subagent": "./dist/src/cli.js",
@@ -78,7 +79,7 @@
     }
   },
   "bugs": {
-    "url": "https://gitea.51mars.com/pqc/dsh-codex-subagent/issues"
+    "url": "https://github.com/pqcqaq/dsh-codex-subagent/issues"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.20.1",

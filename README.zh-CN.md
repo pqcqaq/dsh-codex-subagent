@@ -3,9 +3,17 @@
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![dsh](https://img.shields.io/badge/DSH-%5E0.2.1--0%20%7C%7C%20%5E0.3.0--rc.1-2f6fed)](https://github.com/deepseek-ai/deepseek-harness)
 
-Codex 的 DeepSeek Harness 子智能体桥 —— 原名 `dsh-subagent-bridge`。
+一个为 Codex 打造的 DeepSeek Harness 子智能体桥，基于 `dsh-subagent-bridge` 独立二次开发。
 
 **[English](README.md) · [中文](README.zh-CN.md)**
+
+## 项目来源与身份
+
+本项目基于 **[Dogtiti/dsh-subagent-bridge](https://github.com/Dogtiti/dsh-subagent-bridge)** 二次开发，以其 v1.0.0 实现为起点。原项目由 [Dogtiti](https://github.com/Dogtiti) 创建，采用 MIT 许可证。感谢原作者的设计与实现，为本衍生项目奠定了基础。
+
+**[pqcqaq/dsh-codex-subagent](https://github.com/pqcqaq/dsh-codex-subagent)** 是一个独立维护的项目，**不是**上游的 `dsh-subagent-bridge` 项目，也**不是** Dogtiti 发布的官方版本。2.0 起，本项目以严格 TypeScript 重写并进行了大量扩展，拥有自己的包名与插件标识、DSH 原生设置页、CLI 安装与管理命令、权限档位、Codex 侧审批路由，以及独立的配置和状态格式。两个项目不能直接互换；从旧包迁移时请阅读[从 1.x 升级](#从-1x-升级)。
+
+本仓库在 [LICENSE](LICENSE) 中保留了原项目的版权与 MIT 许可声明。本衍生项目的问题反馈和贡献请提交到 [pqcqaq/dsh-codex-subagent](https://github.com/pqcqaq/dsh-codex-subagent/issues)，不要提交给上游项目。
 
 一个由 DSH 插件托管的本机 MCP 服务。Codex（或 Claude Code）把一项自包含的任务交给 DeepSeek Harness，一次工具调用就取回最终答复；多个 worker 可以并行，各自使用自己的模型和项目。插件同时提供任务面板、模型路由、可选的 Codex Hook、CLI 安装器，以及 2.0 新增的 DSH 权限档位与 Codex 侧工具审批路由。
 
@@ -36,7 +44,7 @@ Codex 的 DeepSeek Harness 子智能体桥 —— 原名 `dsh-subagent-bridge`�
 安装器完成原本的手动步骤：DSH 插件注册、MCP 注册、Hook 安装和健康检查。在检出目录构建后执行 `install`：
 
 ```bash
-git clone https://gitea.51mars.com/pqc/dsh-codex-subagent.git
+git clone https://github.com/pqcqaq/dsh-codex-subagent.git
 cd dsh-codex-subagent
 npm install
 npm run build
@@ -382,9 +390,11 @@ npm run test:compat   # 可选：对真实 DSH 0.2/0.3 依赖树的运行时矩�
 npm run test:codex    # 可选：对安装的 Codex CLI 做 Hook 检查
 ```
 
-源码是 TypeScript：`src/`、根目录 `index.ts` / `client.ts`；构建产出 `dist/`，它是唯一发布的产物且自包含（面板资源、locale、skills、`cordis.patch.yml` 以及重写过的 `dist/package.json`）。`dist/` 由 `npm run build` 生成，不纳入版本库。测试从 `dist/index.js` 导入，所以务必先构建再跑。移植的模块暂时保留 `// @ts-nocheck`，后续逐步补类型。
+源码是 TypeScript：`src/`、根目录 `index.ts` / `client.ts`；构建产出 `dist/`，它是唯一发布的产物且自包含（面板资源、locale、skills、`cordis.patch.yml` 以及重写过的 `dist/package.json`）。`dist/` 由 `npm run build` 生成，不纳入版本库。测试从 `dist/index.js` 导入，所以务必先构建再跑。所有 TypeScript 源码均采用严格类型检查；测试套件还会拒绝源码中的 `any`、`unknown` 以及 TypeScript 抑制指令。
 
-## 相关插件
+## 相关 DSH 插件（上游生态）
+
+以下是由上游作者维护的其他社区插件，仅为方便查阅而列出，不属于本仓库的组成部分。
 
 | 插件 | 作用 |
 |---|---|
@@ -395,4 +405,4 @@ npm run test:codex    # 可选：对安装的 Codex CLI 做 Hook 检查
 
 ## 许可
 
-MIT © [Dogtiti](https://github.com/Dogtiti)
+MIT。原始作品 © 2026 [Dogtiti](https://github.com/Dogtiti)；修改和 2.0 重写 © 2026 [pqcqaq](https://github.com/pqcqaq) 及 `dsh-codex-subagent` 贡献者。完整许可见 [LICENSE](LICENSE)。
