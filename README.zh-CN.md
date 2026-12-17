@@ -1,341 +1,385 @@
-# dsh-subagent-bridge
-
-> 从 Codex、Claude Code 或其他 MCP 客户端向 DeepSeek Harness 派发任务，跟踪进度并验收结果。
+# dsh-codex-subagent
 
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![dsh](https://img.shields.io/badge/DSH-%5E0.2.1--0%20%7C%7C%20%5E0.3.0--rc.1-2f6fed)](https://github.com/deepseek-ai/deepseek-harness)
 
-[English](README.md)
+Codex 的 DeepSeek Harness 子智能体桥 —— 原名 `dsh-subagent-bridge`。
 
-**[正式版 1.0.0](https://www.npmjs.com/package/dsh-subagent-bridge/v/1.0.0)** 包含任务面板、模型分工和可选的 Codex Hook。已有用户请先看[升级说明](#升级说明)。
+**[English](README.md) · [中文](README.zh-CN.md)**
 
-插件运行在 Harness 宿主进程内，对外暴露一个回环 MCP 端点。它通过宿主的会话、模型和项目服务工作，无需读取 DSH 凭据文件。
+一个由 DSH 插件托管的本机 MCP 服务。Codex（或 Claude Code）把一项自包含的任务交给 DeepSeek Harness，一次工具调用就取回最终答复；多个 worker 可以并行，各自使用自己的模型和项目。插件同时提供任务面板、模型路由、可选的 Codex Hook、CLI 安装器，以及 2.0 新增的 DSH 权限档位与 Codex 侧工具审批路由。
 
-## 编排模式
-
-连接下文的 Codex MCP 后，在本机 DSH 输入区点 **任务 → 模型分工**，选好执行模型并保存。默认使用**自动**模式。点 **Codex Hook → 一键配置**，在 Codex 的 **设置 → Hooks** 或 CLI 的 `/hooks` 中检查并信任两项 Hook。然后直接说“给登录页加验证码，补测试”。无需维护个人调度 Skill。未安装 Hook 时，仍可明确要求“用编排模式”。
-
-[查看分工、任务面板、批量编排、费用与 Git 隔离指南](ORCHESTRATION.md#中文)
+**2.0.0 版**是 TypeScript 重写：保留 1.0 的全部行为，并新增 CLI 安装器、权限档位与审批路由。名称、状态文件位置和默认端口有变化，老用户请先读[从 1.x 升级](#从-1x-升级)。
 
 ## 特性
 
-- **一次调用，一个答案。** `dsh_task` 开会话、投递消息、阻塞到这一轮结束，只返回最终的助手文本。
-- **并行 worker。** `dsh_spawn` 立即返回；`dsh_wait` 阻塞到其中任意一个到达终态。
-- **按次指定模型与项目。** 把 worker 钉在 `provider/model` 上、归入指定项目，且不改动 profile 默认值。
-- **排队或插话。** 由调用方决定后续消息是等当前回合，还是插进当前回合。
-- **默认无人值守。** worker 被告知采用合理默认继续，而不是停下来提问。
-- **会话隔离。** 派发、问答和结果读取限定在本桥管理的 Worker 内。
+- **一次调用，一个答复。** `dsh_task` 在 `cwd` 打开 DSH 会话，把提示词原样作为用户消息投递，等待本轮结束并返回答复、用量和改动的文件。
+- **并行 worker。** `dsh_spawn` 立即返回；`dsh_wait` 阻塞到任一 worker 结束；`dsh_followup` 复用已有对话。
+- **每次调用可选模型和项目。** `model` 为单个 worker 覆盖项目路由；`cwd`、`workspace`、`agentPreset`、`type` 决定在哪、以何种方式运行。
+- **排队或插话。** `dsh_followup` 默认排队下一轮；`mode: "steer"` 把消息投递到正在运行的一轮。
+- **默认无人值守。** worker 只在无法安全推进时提问，并报告自己做的假设。
+- **权限与审批。** 可为每个 worker 指定 DSH 权限档位，并让桥拦截 DSH 的工具审批，由调用方允许或拒绝。
+- **团队模式与编排。** 可选 DSH Team 工具、项目策略、本机任务面板，以及带验证和依赖图的 `dsh_batch` / `dsh_orchestrate` / `dsh_workflow`。
+- **会话隔离。** worker 只能看到本桥创建的会话；每次读取、投递、取消前都会检查归属。
 
 ## 环境要求
 
-- DeepSeek Harness `^0.2.1-0 || ^0.3.0-rc.1`。
+- DeepSeek Harness `^0.2.1-0 || ^0.3.0-rc.1`（同时支持 0.2 与 0.3 的模型选择接口）。
+- 独立安装的 Node.js 20 或更高版本。推荐 Node 22+；Codex Hook 运行时会优先选独立 Node 22+，而不是 DSH 的 Electron 运行时。
+- Codex CLI/桌面端用于 MCP 注册和可选 Hook；Claude Code 也可作为 MCP 客户端。
 
 ## 安装
 
+### 方式一 — CLI 安装器（推荐）
+
+安装器完成原本的手动步骤：DSH 插件注册、MCP 注册、Hook 安装和健康检查。在检出目录构建后执行 `install`：
+
 ```bash
-git clone https://github.com/Dogtiti/dsh-subagent-bridge
+git clone https://gitea.51mars.com/pqc/dsh-codex-subagent.git
+cd dsh-codex-subagent
+npm install
+npm run build
+node dist/src/cli.js install
 ```
 
-在 DSH 里打开 **Plugins → 添加**，选择该目录。启动后插件监听 `127.0.0.1:47821`，并写入端点文件：
+`install` 的默认值：
+
+- DSH home：`$DSH_HOME`，否则 `~/.dsh`；profile：`desktop`；Codex home：`$CODEX_HOME`，否则 `~/.codex`。
+- 桥状态目录：`~/.dsh/codex-subagent/`（`endpoint.json`、`workers.json`、`install.json`）。
+- 回环端口从 **47831** 起探测：若已有存活端点则沿用其端口，否则取随后 200 个端口中的第一个空闲端口（再不行取临时端口）。选中的端口写入 profile 的 `cordis.patch.yml` 行。
+- `$CODEX_HOME/config.toml` 中的 MCP 服务名 **`dsh-codex-subagent`**。
+- `$CODEX_HOME/hooks.json` 中的两个 Codex 命令 Hook（`UserPromptSubmit`、`PreToolUse`），运行时生成在 `$CODEX_HOME/dsh-codex-subagent/`。
+
+该命令会：
+
+1. 把自包含构建复制到 `<dsh-home>/profiles/<profile>/node_modules/dsh-codex-subagent`。
+2. 把包写入 profile 的 `package.json`（`dependencies` 与 `dsh.profile.bundles`），并在 `cordis.patch.yml` 中插入或更新 `id: codex-subagent`、`name: dsh-codex-subagent` 行，写入 `port`、`dashboard: true`、`endpointFile`、`workersFile`。
+3. 生成（或沿用）回环令牌；以 `0700` 创建状态目录，写入 `endpoint.json`（`0600`），缺失时写入空的 `workers.json`。
+4. 注册 Codex MCP 服务；未跳过时把两个 Hook 合并进 `hooks.json`，保留其他条目。
+5. 修改前备份每个文件，任一步失败则回滚。备份与旧桥数据都保留。
+
+之后：
+
+1. 重启 DSH Desktop（或重新加载 desktop profile），让新插件行加载。
+2. 重启 Codex，让它读取 MCP 服务和 Hook，并在提示时信任 Hook（Codex 设置 → Hooks，或 `/hooks`）。
+3. 运行 `dsh-codex-subagent doctor`（或 `node dist/src/cli.js doctor`）。想让命令进 `PATH`，可在检出目录执行一次 `npm link`；包同时提供 `dsh-codex-subagent` 与 `dsh-subagent` 两个命令名。
+
+`install` 常用选项：
+
+| 选项 | 作用 |
+|---|---|
+| `--port <port>` | 回环端口（1–65535）。默认：沿用存活端点，否则 47831。 |
+| `--no-hooks` | 不安装也不修改 Codex Hook。 |
+| `--no-mcp` | 不在 Codex `config.toml` 注册 MCP 服务。 |
+| `--replace` | 替换已有安装和载荷，并退役旧的 `dsh-subagent-bridge` 注册（profile 项、cordis 行、旧 MCP 服务与 Hook）。 |
+| `--force` | 即使安装看起来健康，也覆盖载荷并重新生成端点。 |
+
+### 方式二 — 在 DSH 里添加插件
+
+```bash
+npm install
+npm run build
+```
+
+在 DSH 打开 **插件 → 添加**，选择检出目录根（或自包含的 `dist/` 目录）。随包的 `cordis.patch.yml` 会插入 `id: codex-subagent`、`name: dsh-codex-subagent` 行，配置 `port: 47821`、`dashboard: true`。
+
+手动添加插件时默认监听 **47821**；CLI 安装器特意从 **47831** 开始探测，避免与它替代的旧桥端口冲突，并把选中的端口持久化到 profile 配置。两种方式的端点文件都是 `~/.dsh/codex-subagent/endpoint.json`。面板只对宿主的 owner 开放；添加插件后重启 DSH。若目标 DSH profile 不是 `desktop`，给 CLI 命令加 `--profile <name>`。
+
+### CLI 参考
+
+`dist/src/cli.js` 是两个 bin 名共同的入口。全局选项（可放在子命令前或后）：
+
+| 选项 | 含义 |
+|---|---|
+| `--json` | 输出机器可读 JSON。错误以单行 JSON 写到 stderr（`{ "ok": false, "error": "…" }`）。 |
+| `--dsh-home <dir>` | DSH home 目录（默认 `$DSH_HOME` 或 `~/.dsh`）。 |
+| `--profile <name>` | 要管理的 DSH profile（默认 `desktop`）。 |
+| `--codex-home <dir>` | Codex home 目录（默认 `$CODEX_HOME` 或 `~/.codex`）。 |
+| `--state-dir <dir>` | 桥状态目录（默认 `<dsh-home>/codex-subagent`）。 |
+| `--endpoint-file <file>` | 端点文件（默认 `<state-dir>/endpoint.json`）。 |
+| `--mcp-name <name>` | Codex `config.toml` 中的 MCP 服务名（默认 `dsh-codex-subagent`）。 |
+| `--package-root <dir>` | 含 `dist/` 的包根目录（默认本次构建）。 |
+| `--timeout <seconds>` | MCP 工具调用等待秒数（默认 300；范围 (0, 3600]）。 |
+| `-V, --version` | 打印 CLI 版本。 |
+
+| 命令 | 作用 |
+|---|---|
+| `install` | 安装或更新插件，并注册 Codex MCP 服务与 Hook。选项见上。 |
+| `status` | 显示安装、端点、Codex MCP/Hook 与旧桥注册状态。未安装时退出码为 1。绝不输出令牌。 |
+| `doctor` | 端到端检查：Node 版本、载荷、profile 依赖与 bundle、cordis 行及其配置、端点文件与存活、MCP 注册、Hook、旧桥行。任一检查失败退出码为 1。 |
+| `uninstall [--force]` | 备份并移除 Hook 处理器与运行时、MCP 注册、cordis 行、profile 依赖与 bundle、载荷、`endpoint.json`、`install.json`。保留 `workers.json`（worker、偏好、历史、审批审计）、备份和旧桥数据。若存活端点仍在应答则拒绝，除非传 `--force`。 |
+| `tools [name]`，别名 `tool` | 列出 23 个 MCP 工具，或显示某个工具的说明、别名、schema 选项与输入 schema。 |
+| `call <tool> --args '<json>' [--raw]` | 用 JSON 参数对象调用任意桥工具。`--raw` 会在 `--json` 输出中加入原始 JSON-RPC 结果。 |
+| `mcp-call <method> [--params '<json>']` | 向运行中的桥发送原始 JSON-RPC 方法（如 `ping`、`tools/list`）。 |
+| `dsh_<tool>` | 每个 MCP 工具的快捷命令（如 `dsh_task`），选项由其输入 schema 生成。 |
+
+每个 `dsh_*` 工具都有快捷命令和可选的小写别名：`dsh_task`/`task`、`dsh_spawn`/`spawn`、`dsh_followup`/`followup`、`dsh_close`/`close`、`dsh_answer`/`answer`、`dsh_list_workers`/`list-workers`、`dsh_dispatch`/`dispatch`、`dsh_wait`/`wait`、`dsh_read_result`/`read-result`、`dsh_list_sessions`/`list-sessions`、`dsh_result`/`result`、`dsh_logs`/`logs`、`dsh_cancel`/`cancel`、`dsh_usage`/`usage`、`dsh_worktree`/`worktree`、`dsh_batch`/`batch`、`dsh_policy`/`policy`、`dsh_orchestrate`/`orchestrate`、`dsh_workflow`/`workflow`、`dsh_permissions`/`permissions`、`dsh_approvals`/`approvals`、`dsh_decide_approval`/`decide-approval`。`dsh_status` 没有别名，因为 `status` 已是安装器的命令。每个快捷命令都接受 `--args '<json>'`、`--raw`，以及按 schema 生成的选项：布尔属性为 `--flag`，数字为 `--n <n>`，字符串与枚举为 `--name <value>`（枚举会校验），数组可重复并接受逗号分隔或 JSON 数组，对象接受 JSON。按 schema 的选项会覆盖 `--args` 中的同名键。例如：
+
+```bash
+dsh-codex-subagent status --json
+dsh-codex-subagent doctor
+dsh-codex-subagent tools dsh_task
+dsh-codex-subagent dsh_status --worker api
+dsh-codex-subagent task --prompt "Summarize README.md" --cwd D:\\repo
+dsh-codex-subagent call dsh_task --args '{"prompt":"Summarize README.md","cwd":"D:\\\\repo"}'
+dsh-codex-subagent mcp-call ping --json
+```
+
+退出码：`0` 成功；`1` 失败、工具返回错误、`status` 发现未安装，或 `doctor` 有失败项。工具调用经已运行桥的带认证回环 JSON-RPC 端点发出；CLI 从端点文件读取令牌，绝不打印令牌，也不接受命令行传入令牌。带 `--json` 时，工具调用输出 `{ ok, tool, isError, text, result? }`。
+
+## 连接 Codex
+
+`dsh-codex-subagent install` 会自动注册：
+
+```toml
+# $CODEX_HOME/config.toml（通常是 ~/.codex/config.toml）
+[mcp_servers.dsh-codex-subagent]
+url = "http://127.0.0.1:47831/mcp/<token>"
+```
+
+手动添加插件时，用 `~/.dsh/codex-subagent/endpoint.json` 里的 `url` 自行添加：
+
+```bash
+codex mcp add dsh-codex-subagent --url "http://127.0.0.1:<port>/mcp/<token>"
+```
+
+Claude Code：
+
+```bash
+claude mcp add --transport http dsh-codex-subagent "http://127.0.0.1:<port>/mcp/<token>" --scope user
+```
+
+插件启动时写入的端点文件形如：
 
 ```json
 {
-  "url": "http://127.0.0.1:47821/mcp/<token>",
-  "port": 47821,
+  "url": "http://127.0.0.1:47831/mcp/<token>",
+  "port": 47831,
   "token": "<token>",
-  "pid": 12345,
-  "startedAt": "2026-10-22T12:30:00.000Z"
+  "pid": 1234,
+  "startedAt": "2026-01-01T00:00:00.000Z"
 }
 ```
 
-`~/.dsh/bridge/endpoint.json`，目录 `0700`，文件 `0600`。
+目录权限 `0700`，文件权限 `0600`。安装后运行 `dsh-codex-subagent status`，确认端点可达且 MCP URL 匹配。手动添加插件时请使用此文件里的 URL，不要沿用旧桥的 URL。
 
-## 连接
+## Codex Hook
 
-### Codex
+Hook 辅助脚本是可选的：不装 Hook 时 MCP 工具照常工作，Hook 只增加 Codex 在每轮之前、每次工具调用之前所做的策略查询。
 
-```bash
-codex mcp add dsh-bridge --url "$(node -p "require(process.env.HOME+'/.dsh/bridge/endpoint.json').url")"
-codex mcp list                # 验证
-```
-
-需要断开连接时，运行 `codex mcp remove dsh-bridge`。
-
-桌面 App 与 CLI 共用 `~/.codex/config.toml`，两端都能看到。token 放在 URL 路径里，因此不需要环境变量——桌面 App 从 Finder 启动时拿不到自定义环境变量。也支持 `Authorization: Bearer <token>`。
-
-### Claude Code
-
-```bash
-claude mcp add --transport http dsh-bridge "$(node -p "require(process.env.HOME+'/.dsh/bridge/endpoint.json').url")" --scope user
-```
+- `dsh-codex-subagent install` 向 `$CODEX_HOME/hooks.json` 写入两个命令 Hook：`UserPromptSubmit`（策略查询，标题“DSH · 读取编排策略”）与 `PreToolUse`（标题“DSH · 检查执行方式”；匹配 `Bash`、`apply_patch`、`Edit`、`Write`、`spawn_agent`、`Agent` 以及 `mcp__.+__dsh_(spawn|task|dispatch|batch|followup)`）。保留其他条目，并备份原文件。
+- 生成的运行时位于 `$CODEX_HOME/dsh-codex-subagent/`；Windows 使用 `dsh-codex-hook.cmd` 包装，避免 Hook 依赖 DSH 的 Electron 运行时。
+- Hook 处理器带有 `--dsh-bridge-hook-v1` 参数标记，这是有意从 1.0 保留的：新旧两个桥目录都会检查，首次安装会用新 Hook 替换旧 Hook，而不是留下重复项。
+- 安装后在 Codex 设置 → Hooks 或 `/hooks` 里检查并信任两个 Hook。插件更新后留意：运行时不再匹配时 `status`/`doctor` 会把 Hook 报为 `stale`/失败；重新运行 `install` 即可刷新。
+- `dsh-codex-subagent uninstall` 只移除本桥的 Hook 及其运行时。`--no-hooks` 完全跳过 Hook 安装。
+- DSH 的工具审批不走 Hook，而是经 MCP 连接桥接；见[权限与审批](#权限与审批)。
 
 ## 用法
 
-```js
-// 同步：等这一轮跑完，直接拿答案
-dsh_task({ prompt: "审一下 src/bridge.ts 的错误处理", cwd: "/repo" })
-
-// 并行派发。任一任务结束或提问时，检查结果并继续等待剩余任务
-dsh_spawn({ task_name: "audit_api", message: "…", cwd: "/repo" })
-dsh_spawn({ task_name: "audit_ui",  message: "…", cwd: "/repo" })
-dsh_wait({ targets: ["audit_api", "audit_ui"], timeoutMs: 240000 })
-
-// 续派：复用已有 worker 的上下文
-dsh_followup({ worker: "audit_api", message: "把第 3 条展开，附上补丁" })
-```
-
-## 工具
-
-| 工具 | 作用 |
-| --- | --- |
-| `dsh_policy` / `dsh_orchestrate` / `dsh_workflow` | 读取分工、启动编排、跟踪进展与验收 |
-| `dsh_batch` | 按依赖关系和文件归属调度任务 |
-| `dsh_status` / `dsh_result` / `dsh_logs` | 查看进度、结果和事件 |
-| `dsh_cancel` / `dsh_worktree` / `dsh_usage` | 请求取消、检查隔离变更、汇总费用 |
-| `dsh_task` | 同步派活：开会话、投递、阻塞到回合结束，返回最终回答，外加 `operationId`、`requestId`、`usage` 和实际使用的模型 |
-| `dsh_spawn` | 异步派活：立刻返回 `task_name` + `sessionId` |
-| `dsh_followup` | 在已有 worker 上再派一轮，复用其上下文 |
-| `dsh_wait` | 一次等多个 worker，任一到达终态即返回 |
-| `dsh_close` | 关闭 worker 并释放名额（会话保留） |
-| `dsh_answer` | 回答 worker 提出的问题（有已知限制，见下） |
-| `dsh_list_workers` | 列出本桥开的 worker 及实时状态 |
-| `dsh_dispatch` | 向本桥创建的会话投递一条消息，返回 `requestId` 与 `seqAtDispatch` |
-| `dsh_read_result` | 长轮询读取 `seqAtDispatch` 之后产生的助手文本 |
-| `dsh_list_sessions` | 只列会话元数据（id、标题、cwd、是否运行、最后活动时间） |
-
-从 RC6 开始，MCP 只能列出、续接、派发或分叉本桥创建的会话。旧版只保留派发记录、无法确认创建来源时，仍可读取已保存的回执。会话离线或用户在 DSH 接手后，请另开 Worker。Worker 等待提问时，请先回答再续派或关闭。`dsh_read_result` 只返回保留的派发窗口内的回复。编排默认复用已有项目，只有显式传入 `workspace: true` 才会新建项目。
-
-启动时插件独占端点文件和任务记录文件，成功监听后才恢复任务。端口或文件冲突时，新实例停止启动并记录原因，保留原实例的连接信息。遇到损坏或不支持的记录格式，先备份并检查任务文件。
-
-### 指定模型
+任务是一份自包含的工作单：提示词会原样作为普通用户消息投递，所以请写清目标、范围和验收标准。不要提及你自己的工具或角色设定 —— worker 没有这些。
 
 ```js
-dsh_task({ prompt: "…", model: "zai-coding-cn/glm-5.3", reasoningEffort: "max" })
-dsh_spawn({ task_name: "review", message: "…", model: "opencode-go/deepseek-v4.1-flash" })
+// 一次调用，一个答复。
+dsh_task({
+  prompt: "修复 src/login.ts 中失败的登录测试。验收：`npm test -- login` 通过；报告改动的文件与命令输出。",
+  cwd: "/work/shop",
+})
+
+// 两个 worker 并行；结束本轮前把两个都收齐。
+dsh_spawn({ task_name: "api",  message: "新增 /orders/:id/refund 端点及测试…", cwd: "/work/shop" })
+dsh_spawn({ task_name: "web",  message: "在 OrderDetail 中添加退款按钮…",      cwd: "/work/shop" })
+dsh_wait({ targets: ["api", "web"], timeoutMs: 240000 })
+
+// 继续同一段对话。
+dsh_followup({ worker: "api", message: "处理评审中关于错误码的意见。" })
 ```
 
-- 写法是 `provider/model`；只写模型名时沿用当前默认 provider。
-- `reasoningEffort` 可选，取值随模型。
-- 不传则完全不动会话。
-- 切换发生在第一次 prompt 之前，所以 worker 第一轮就已经在新模型上跑，且不会改动 profile 的默认模型。
+`dsh_task` 最多阻塞 `timeoutSeconds`（默认且最大 240）秒，返回最终答复、报告以及可能的 worktree 改动。若结果为 `status: "timeout"` 且 `running: true`，说明 worker 仍在工作：保持本轮不要结束，用原会话 id 调用 `dsh_wait`，不要重复投递同一任务。MCP 客户端在 300 秒后中止工具调用，因此超时不得超过 240 秒。
 
-### 团队模式
+首次调用前，`dsh_policy` 返回项目的编排模式、规划与路由规则。多任务且带依赖和验证时，使用编排流程：`dsh_orchestrate`（或 `dsh_batch`）返回 `workflowId`；用 `dsh_workflow` 查看和提交反馈；不要重复提交 batch 来等待。项目策略格式、任务面板行为、验收规则与恢复流程见 [ORCHESTRATION.md](ORCHESTRATION.md)。
 
-`dsh_task` 和 `dsh_spawn` 支持 `team: true`：在 worker 的第一条消息之前，给它所在的根会话开启 DSH Team 模式，worker 从第一轮就带共享任务板和队友工具。要求 Host 组合了 `@deepseek-ai/dsh-agent-team`；未组合时调用会明确报错，不会静默降级。`dsh_followup` 沿用 worker 已有的模式。
+### 流式读取与管控
 
-### 项目归属
+- `dsh_dispatch` 向本桥创建的会话投递一条消息并返回 `seqAtDispatch`；`dsh_read_result` 从 `sinceSeq` 开始长轮询该会话，在出现助手文本、本轮结束或 `waitSeconds` 到期时立即返回（最多 55 秒，默认取 `readWaitSeconds`）。只有本桥投递过的会话可读。
+- `dsh_result` 可再次读取保留的答复、观测到的检查和当前 worktree 变更（即使已被其他调用读取过）；`dsh_status` 报告实时活动与用量，`dsh_logs` 返回最多 50 条该范围内的活动事件，`dsh_usage` 按项目、类型、模型聚合保留的用量（日期为 UTC `YYYY-MM-DD`）。
+- `dsh_list_workers` 列出本桥启动的 worker；`dsh_list_sessions` 只列出本桥创建的会话及其元数据（id、标题、工作目录、运行状态、最近活动，绝不返回消息内容）。
+- `dsh_cancel` 只取消当前活动轮次，并报告取消是否已确认；重试前先看 `confirmed`。`dsh_worktree` 用于检查隔离变更；`action: "apply"` 或 `"cleanup"` 需要 `confirm: true` 以及用户明确授权。
 
-DSH 把会话分组为项目；新建会话默认落在「未分组」，除非所在目录已经是项目。
+## 权限与审批
+
+**权限档位。** `dsh_spawn`、`dsh_task`、`dsh_followup`、`dsh_batch`（整批或单项）和 `dsh_orchestrate`（整次编排或单项）都接受 `permission`：
+
+| 值 | 作用 |
+|---|---|
+| `read-only` | worker 可查看文件，但不能修改工作区。 |
+| `workspace-write` | worker 可在工作区内编辑。 |
+| `danger-full-access` | worker 可编辑并运行命令，不受工作区限制。 |
+| `auto` | 使用宿主的自动审批审查档位；只有宿主加载了 `dsh-experimental-auto-review` 并注册了 auto 预设时可用。 |
+
+省略 `permission` 表示沿用 DSH 默认档位，不会改动用户的默认设置。单项的值优先于整批或整次编排的默认值。档位在 worker 第一次提示词之前生效；之后的调用不传该参数时保持 worker 当前档位，再次传入才会切换。档位不可用或切换失败时派发会返回明确错误，绝不静默回退。可先调用只读的 `dsh_permissions` 查看当前宿主提供的档位和审批路由状态。
+
+**审批路由。** 默认 `approvals: true`：DSH 对桥管理的 worker 发起 `approval/request` 时，桥接管该请求并暂停这一轮。`dsh_wait`、`dsh_task`、`dsh_status`、`dsh_batch`、`dsh_workflow` 随后报告 `status: "waiting_approval"`，并给出 `pendingApproval`（`id`、`worker`、`taskName`、`sessionId`、`toolName`、`reason`、`requestedAt`、`expiresAt`）和 `next` 提示。请在同一轮内处理：
 
 ```js
-dsh_task({ prompt: "…", cwd: "/repo/clawer", workspace: true })    // 创建，标题取目录名
-dsh_spawn({ task_name: "w1", message: "…", cwd: "/repo/clawer", workspace: "Clawer" })
-dsh_task({ prompt: "…", cwd: "/repo/clawer" })                     // 只复用
+dsh_approvals({ worker: "api" })
+dsh_decide_approval({ id: "apr_…", decision: "allow-once", reason: "运行仓库测试" })
+dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
-目录不存在会先创建（登记要求目录已存在）。已是项目则复用且**不改标题**。返回里带 `workspace: { id, title, path }`。项目操作失败不会让派发失败。
+`allow-once` 只允许这一次工具调用；`reject` 拒绝它。重复提交同一决定是幂等的，并返回 `alreadyResolved: true`。请求在 `approvalTimeoutSeconds` 后过期（默认 600 秒，范围 1–86400）。超时、工具调用被中止、worker 被关闭或清理、桥重启都会把请求标为 `cancelled`，不会放行。决定会追加写入 `workers.json` 的审批审计（保留最近 200 条）；上一个进程遗留的未决请求在加载注册表时恢复为 `cancelled`。`approvals: false` 或宿主不具备 `approval/request` 能力时，桥不接管，走 DSH 原生审批流程。只有本桥管理的 worker 会话受影响。
 
-### 排队或插话
+## 指定模型
 
-DSH 的「繁忙时的发送行为」只有两种：
+`model` 接受 `provider/model`（例如 `zai-coding-cn/glm-5.3`）；只写模型 id 时沿用当前默认 provider。`reasoningEffort` 在模型支持时选择推理档位。`type` 选择配置好的任务类别。显式 `model` 优先于 `type`，`type` 优先于项目路由，项目路由优先于 DSH 默认模型。操作报告会记录实际运行的模型。DSH 0.2 上桥使用 `selectForNextRequest`；0.3 上使用 `agent.model.select`，调用方无需区分。
 
-| `mode` | 行为 |
-| --- | --- |
-| `queue`（默认） | 等当前回合结束，作为新回合投递 |
-| `steer` | 插入当前回合，模型在下一步就能看到 |
+## 团队模式
+
+在 spawn/task/followup 上传 `team: true`，桥会在 worker 第一条消息之前为该 worker 开启 DSH Team 模式，使它获得共享任务板和队友工具。宿主必须组合了 DSH Team 模块（`@deepseek-ai/dsh-agent-team`，DSH 0.3+ 提供），否则调用会返回明确的错误。Team 成员属于 DSH 功能，不是嵌套的桥 worker。
+
+## 项目归属
+
+`workspace: true` 在 `cwd` 尚无所属项目时为它创建 DSH 项目（workspace），标题取路径最后一段；`workspace: "<name>"` 可指定标题。不传时 worker 只会加入已拥有 `cwd` 的项目，没有则保持未分组。`dsh_spawn` 与 `dsh_task` 会在结果中返回加入的 `workspace`。使用 `isolation: "worktree"`（`dsh_spawn` / `dsh_task`）可让 worker 在 `worktreeRoot` 下的独立 git worktree 中运行；只有干净的工作树才能被移除，合入选定文件需要用户明确授权并传 `confirm: true`。不会提交（commit）。
+
+## 排队或插话
+
+默认情况下 `dsh_followup` 把消息排队，在当前轮结束后开启新一轮。`mode: "steer"` 把消息送进正在运行的一轮（不会中断正在执行的工具调用），并返回读取答复所用的序号，可交给 `dsh_read_result`。`dsh_task` 对正在运行的会话会拒绝，除非传 `mode: "steer"`。
+
+## 无人值守
+
+`assumeDefaults: true` 时，worker 对可逆的歧义自行采用最小合理默认值，并在假设小节列出；只有选择会改变结果、范围或契约时才提问。交互式 `ask_user_question` 仍会被 `dsh_wait` / `dsh_status` / `dsh_task` 以 `pendingQuestion` 报告，带问题 id、标题、选项以及是否允许多选。每个 id 恰好回答一次：
 
 ```js
-dsh_followup({ worker: "w1", message: "接下来只改 src 下的文件", mode: "steer" })
+dsh_answer({ worker: "api", answers: { "q-1": { selected: ["PostgreSQL"], custom: "沿用现有集群" } } })
+dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
-两个实测结论：
-
-1. **`steer` 不打断正在执行的工具调用。** worker 若正卡在 `sleep 90` 里，要等那次调用返回才看得到消息（实测 70 秒）。真的停下是界面上的「取消」，不是投递模式。
-2. **`steer` 不新开回合** —— turn 编号不变，所以桥等的是**当前**回合结束；等「下一个回合」会一直阻塞到超时。
-
-`dsh_task` 对运行中的会话默认拒绝，除非传 `mode: "steer"`，错误信息里也这么写。插话的回复与原任务同一回合，所以桥以**自己那条用户消息**为锚点取回答，而不是这一轮最后一条助手文本。
-
-### 无人值守
-
-调用 `ask_user_question` 的 worker 会等人回答。调用方是另一个 agent 时，没有人在这。因此桥给每个派发的任务追加一条常驻指令：
-
-```
-(If information is missing, or a choice between options is required, pick the most
- reasonable default, finish the task, and state the assumption in one line. Do not
- hand the decision back to the user and do not call ask_user_question.)
-```
-
-普通派发默认开启（`assumeDefaults: false` 可关闭）。编排、批量工作流及已提到 `ask_user_question` 的消息不追加这条指令。
-
-想换成中文——或者任何自己的措辞——用 `assumptionPolicy`：
-
-```yaml
-config:
-  assumptionPolicy: "如果缺少必要信息，直接采用最合理的默认做法做完，并在结果里用一行说明你的假设。"
-```
-
-> 指令正文是中文时，桥用全角括号包裹；英文等其他语言用半角括号。
-
-### 问题上报
-
-worker 真的提问时，`dsh_wait` 会把问题带出来：
-
-```jsonc
-{
-  "status": { "w1": "running" },
-  "pendingQuestion": {
-    "callId": "call_abc",
-    "questions": [{ "id": "mode", "question": "用哪种模式？", "options": [{ "label": "快速" }] }]
-  },
-  "next": "blocked on a question: answer it with dsh_answer, or call dsh_wait again"
-}
-```
-
-`dsh_answer({ worker, answers: [{ id: "mode", selected: ["快速"] }] })` 提交答案。
-
-**宿主兼容性**  宿主将问题交给桥的监听器时，可以在阻塞期间直接回答。其他情况下尝试 `userQuestions.answer()`，返回 `answered: false` 时请在 DSH 中处理。
-
-## 升级说明
-
-从 `0.24.x` 或更早的候选版升级时，先等运行中的任务结束，再备份 `workers.json`。回退到旧版前也请备份，新版的编排记录可能被旧版覆盖。
-
-在 RC6 和 RC7 中，DSH 注入项目指令、运行环境、Skill 目录或时间信息时，任务可能被误标为 `interrupted`。RC8 已修复此问题。旧版中被标记为中断的任务可能仍在执行，重试前请先检查 DSH 会话和文件变更。
-
-- **派发方向** Codex 和 Claude Code 仍可通过 MCP 使用 `dsh_dispatch` 向 DSH 派发任务。RC7 移除了反向调用本机 CLI 的 `codex_dispatch` 和 `claude_dispatch`。旧 CLI 配置会被忽略。手动复制过 `delegate-to-external-agent` 的用户可移除该 Skill。
-- **连接和历史任务** 保留原来的端口和端点文件即可复用 MCP 连接。`dsh_wait` 可以读取已保存的结果。无法确认由插件创建的旧会话不能续派，请新建 Worker。
-- **任务面板** 新安装默认启用。沿用旧配置时，若 DSH 输入区未显示“任务”，请在插件的 `config` 中加入 `dashboard: true` 并重新加载插件。
-- **自动编排** 如需启用或更新 Codex Hook，请在任务面板操作，并在 Codex 中检查并信任命令。升级插件本身不会写入 Codex 配置。
+`assumptionPolicy` 用来追加项目专属规则（“拿不准时……”）。在不会发出交互式问题的旧宿主上，worker 无法提问；`dsh_wait` 返回 `timeout` 或 `running`，worker 可能仍在等待。DSH 0.3 提供问题工具；DSH 0.2 没有。
 
 ## 配置
 
+配置即 profile 的 `cordis.patch.yml` 中插件行的 `config` 对象（或 DSH 插件配置界面）。随包补丁为：
+
 ```yaml
 - insert:
-    - id: subagent-bridge
-      name: 'dsh-subagent-bridge'
+    - id: codex-subagent
+      name: 'dsh-codex-subagent'
       config:
-        port: 47821
+        port: 47831          # 随包补丁为 47821；CLI 安装器会把选中的端口写入这里
         dashboard: true
+        approvals: true
+        endpointFile: ~/.dsh/codex-subagent/endpoint.json
+        workersFile: ~/.dsh/codex-subagent/workers.json
 ```
 
-| 键 | 默认 | 说明 |
-| --- | --- | --- |
-| `enabled` | `true` | 总开关；关闭后不监听、不写端点文件 |
-| `port` | `47821` | 回环端口；固定端口让客户端 URL 重启后依然有效 |
-| `orchestrator.mode` | `auto` | Codex 编排策略，可选 `auto`、`manual`、`strict`、`off`。一键安装 Hook 后支持自动触发 |
-| `dashboard` | `false`，新安装的插件配置为 `true` | 在 DSH 输入区提供任务面板入口，沿用宿主的所有者权限 |
-| `endpointFile` | `~/.dsh/bridge/endpoint.json` | 端点与令牌写入位置 |
-| `maxResultChars` | `20000` | 单次结果载荷上限（保留开头） |
-| `taskTimeoutSeconds` | `240` | `dsh_task` 等待上限（客户端可覆盖，最大 240） |
-| `assumeDefaults` | `true` | 追加「自行决策」指令 |
-| `assumptionPolicy` | 空 | 替换指令正文；空表示用内置英文默认 |
-| `workersFile` | `~/.dsh/bridge/workers.json` | worker 注册表（`0600`）；先写临时文件再 rename，崩溃不会写坏 |
-| `maxHops` | `1` | 保留旧配置的禁用行为。`0` 禁止派发，正数均允许向 DSH 派发 |
-| `dispatchPerMinute` | `10` | 每个窗口允许的派发次数 |
-| `dispatchWindowMs` | `60000` | 窗口长度 |
-| `maxWorkers` | `12` | 全局 worker 上限 |
-| `workerTtlMs` | `86400000` | 记录过期后不再占名额 |
-| `waitTimeoutMs` | `240000` | `dsh_wait` 默认超时 |
-| `readWaitSeconds` | `45` | `dsh_read_result` 默认长轮询时长 |
-
-端口被占用时宿主记录启动警告，原端点文件保持不变。
+| 键 | 默认值 | 含义 |
+|---|---|---|
+| `enabled` | `true` | 设为 `false` 则什么都不加载。 |
+| `port` | `47821` | 回环端口。`install --port` 会改写它。 |
+| `dashboard` | `false` | 启用本机面板路由（随包补丁设为 `true`）。 |
+| `orchestrator` | `{}` | 编排策略覆盖（`mode: auto | manual | strict | off` 等），见 ORCHESTRATION.md。 |
+| `routes`、`projectRoutes` | `{}` | 按任务 `type` 和按项目的模型路由。 |
+| `prices`、`currency` | `{}`、`USD` | 用量计价表与显示货币。 |
+| `dailyBudget`、`taskBudget` | `null` | 可选的费用上限。 |
+| `worktreeRoot` | `~/.codex/worktrees` | 隔离 worktree 的存放位置。 |
+| `endpointFile` | `~/.dsh/codex-subagent/endpoint.json` | 端点发现文件；令牌在此。 |
+| `workersFile` | `~/.dsh/codex-subagent/workers.json` | 注册表、历史、用量、偏好、审批审计。`0600`，原子重命名。 |
+| `maxResultChars` | `20000` | 返回给调用方的保留结果文本上限。 |
+| `readWaitSeconds` | `45` | `dsh_read_result` 的默认长轮询窗口。 |
+| `assumeDefaults` | `true` | 允许 worker 做可逆假设并报告。 |
+| `assumptionPolicy` | `""` | 追加的项目专属假设规则。 |
+| `taskTimeoutSeconds` | `240` | `dsh_task` 与 `dsh_wait` 的默认/最大阻塞秒数（1–240）。 |
+| `waitTimeoutMs` | `240000` | `dsh_wait` 默认预算（1000–240000 ms）。 |
+| `maxWorkers` | `12` | 全局 worker 与并发槽位数。 |
+| `workerTtlMs` | `86400000` | 空闲 worker 清理前的保留时间。 |
+| `dispatchPerMinute`、`dispatchWindowMs` | `10`、`60000` | 投递速率限制。 |
+| `maxHops` | `1` | 旧配置，为兼容保留。 |
+| `approvals` | `true` | 为桥管理的 worker 拦截 `approval/request`（`false`：走 DSH 原生流程）。 |
+| `approvalTimeoutSeconds` | `600` | 待处理审批的过期秒数，限制在 1–86400。 |
 
 ## 护栏
 
-**速率。** `dispatchPerMinute`（默认 10）拦截突发与紧循环重试：
-
-```
-rate limit: 10 dispatches per 60s reached; retry in 23s
-```
-
-**名额。** 全局一个池子，上限 12 个（`maxWorkers`），不区分工作目录。完成的 worker 在 `dsh_close` 之前仍占名额；记录超过 24 小时自动不再计数。阻塞式 `dsh_task` 只登记、不占名额。
-
-**项目归属。** `workspaceRegistry.create` 只按 canonical path 去重，因此不同目录可以同名。若请求新建的标题已经被别的目录占用，桥拒绝创建：worker 保持未分组，结果显示 `workspace: { skipped: true, reason: 'duplicate-title', title, existingPath, path }`。命中本目录已有项目时照常复用，不受影响。
-
-**持久化。** `workers.json` 保存注册表与每轮基线：重启后 worker 仍在，已完成的直接回放缓存答案，冷会话报告 `offline`，目标为 200 条，活跃任务和待处理隔离目录等受保护记录可超出该数量。
-
-**安全。** 只监听回环；每个请求都要令牌（路径或 bearer 头），常量时间比较；令牌只生成一次并持久化。拿到端点文件等价于能向会话投递消息——保持 `0600`/`0700` 权限。DSH 自身的 sandbox 与审批规则对投递内容依然生效。
+- **速率限制。** 每 `dispatchWindowMs` 最多 `dispatchPerMinute` 次投递；错误会告知重试时间（`rate limit: 10 dispatches per 60s reached; retry in 23s`）。
+- **并发。** `maxWorkers` 个槽位由桥管理的所有 worker 共享；spawn 出来的 worker 在本轮结束后仍占槽，直到 `dsh_close`（或空闲超过 `workerTtlMs`）。阻塞中的 `dsh_task` 等待者不额外占槽；进行中的 spawn 会在第一次 await 之前先占位，避免并行 spawn 超额。
+- **工作区去重。** `workspace: true`（或指定标题）会为规范化后的 `cwd` 创建或复用 DSH 项目。同一标题只能对应一个目录：若该标题已被另一个路径占用，桥不会创建第二个项目，而是返回 `skipped: true, reason: "duplicate-title"` 以及已有项目的路径。项目写入按宿主串行化，避免并行 spawn 竞争；省略 `workspace` 时只复用已有项目。
+- **持久化。** 结果保存在 `workers.json`（最近 200 个操作），重启后仍在；未回答的问题和待处理审批永不自动放行。审批决定保留最近 200 条审计。
+- **安全。** MCP 监听只绑定 `127.0.0.1`；每个请求都要携带本次安装的令牌，比较使用常量时间；含令牌的文件（`endpoint.json`、`workers.json`、Codex `config.toml`）以 `0600` 写入。Hook 命令只带插件自有的参数标记，不含令牌。不要提交或粘贴 `endpoint.json` 或 MCP URL。
 
 ## 工作原理
 
 ```
-Codex / 任意 MCP 客户端
-  │  POST /mcp/<token>   JSON-RPC（无状态，单次 JSON 响应）
+Codex / Claude Code
+  │ 经回环走 MCP
   ▼
-dsh-subagent-bridge（宿主进程内）
-  · node:http 监听 127.0.0.1:47821
-  · initialize / tools/list / tools/call / ping
-  · sessionController.prompt({ sessionId, requestId, mode, content })
-  · sessions.get(id).snapshotEvents() 读回文本
+DSH 中的 dsh-codex-subagent 插件 ── workers ──▶ DSH 会话 / agent
+  │  tools → api → registry (workers.json)            │
+  │  hooks → /api/codex-subagent（面板，仅本机）       ▼
+  └─ 与 DSH 共享同一会话事件流 ◀── 模型 + 工具 + 验收
 ```
 
-协议是 streamable HTTP 的无状态子集：每个 POST 返回一个 `application/json`，没有任何推送，所以结果靠长轮询取。客户端一断开，服务端立刻停止等待。
+插件行加载时启动 MCP 服务。每次工具调用先校验参数、解析 worker，再通过 `ctx` 与 DSH 宿主交互（agents、sessions、模型选择、工具、事件），然后等待 DSH 会话事件。面板路由只对本机 owner 开放，返回与工具相同的状态和历史。
 
 ## 可选的配套 Skill
 
-自动编排可以直接使用 MCP 和 Codex Hook，无需维护个人 Skill。若偏好通过 Skill 委派，仓库提供 `deepseek-worker`。
-
-```bash
-mkdir -p ~/.codex/skills && cp -R skills/deepseek-worker ~/.codex/skills/
-```
+技能式委派可使用仓库里的 `skills/deepseek-worker/SKILL.md`（`deepseek-worker`）。自动编排使用 MCP 与 Codex Hook，不需要个人 Skill。要使用它，把该 Skill 放进 Codex 的 skills 目录，或让 Codex 指向本仓库。
 
 ## 兼容性
 
-- DSH `^0.2.1-0 || ^0.3.0-rc.1`（`engines.dsh`）。
-- MCP 协议版本 `2025-06-18`、`2025-03-26`、`2024-11-05`；未知版本回落到最新。
-- 选模使用当前 worker 的会话接口。DSH 0.2 系列依赖宿主的 `selectForNextRequest` 适配，0.3 系列使用 `agent.model.select`。宿主只允许保存全局默认值时会停止选模。
+- **MCP 协议版本：** 接受 `2025-06-18`、`2025-03-26`、`2024-11-05`，服务端按协商版本应答。支持 `tools/list`、`tools/call`、`ping`、`initialize`。
+- **DSH：** 同时支持 `0.2.x`（无 Team 工具）与 `0.3.x`（团队模式、交互式问题）；运行时矩阵分别校验两套依赖树。Node.js `>=20`。
+- **Codex：** 经 HTTP 的 MCP 与命令 Hook；Hook schema 已对安装的 Codex CLI 校验。
 
 ## 可靠性与恢复
 
-- 派发前保存会话和请求 ID。响应丢失时标记为结果未知，请先查看 `dsh_list_workers` 和原会话，再决定是否重试。明确拒绝会恢复原记录，并释放新占用的名额。
-- 关闭 worker 会释放名额；后续 follow-up 可以在容量检查后重新打开。准备过程中发生关闭时，不再发送该次待派发消息。
-- 取消 `dsh_task` 会结束等待，但 Host 中的任务可能仍在运行。应使用 `dsh_wait` 查看原任务，避免重复派发。
-- 读取结果的游标不能越过本 bridge 首次派发的历史基线，但可回看此前由 bridge 派发产生的结果。
+- `workers.json` 原子写入（`0600`，临时文件加重命名），是 worker、操作、每日用量、偏好、游标、基线和审批审计的事实来源。文件损坏会报错，不会静默重置。
+- DSH 或桥重启后，worker 按存储的 id 重新挂到会话；worker 不再运行时，该轮报告为 `closed`/`offline`/`not_found`，不会被重新投递。关闭时尚未回答的问题等待者以 `Bridge stopped` 失败，之后以 `cancelled` 出现。
+- `dsh_wait` 超时不会取消 worker；用相同 targets 再次调用 `dsh_wait` 即可。只有 `dsh_cancel` 会取消当前轮，且会报告取消是否已确认。
+- `dsh_status` 与 `dsh_logs` 显示每个 worker 最近 50 条范围内的活动事件；`dsh_result` / `dsh_read_result` 即使答复已被别的调用取走，也能读取保留的答复。
+- 桥拒绝在同一个 `workers.json` 上启动第二个实例；端点文件里的 pid 让 `status` 与 `doctor` 报告上一个进程是否存活。
+- 升级路径：`dsh-codex-subagent install --replace` → 重启 DSH 与 Codex → 重新信任 Hook → `doctor`。
+
+## 从 1.x 升级
+
+2.0 更改了包名和若干标识，使新桥在升级期间能与旧桥并存：
+
+| 项目 | 1.x（`dsh-subagent-bridge`） | 2.0（`dsh-codex-subagent`） |
+|---|---|---|
+| npm 包 / 插件行 `name` | `dsh-subagent-bridge` | `dsh-codex-subagent` |
+| 插件行 `id` | `subagent-bridge` | `codex-subagent` |
+| MCP 服务名 | `dsh-bridge` | `dsh-codex-subagent` |
+| 状态目录（`endpoint.json`、`workers.json`） | `~/.dsh/bridge/` | `~/.dsh/codex-subagent/` |
+| Hook 运行时目录 | `$CODEX_HOME/dsh-subagent-bridge/` | `$CODEX_HOME/dsh-codex-subagent/` |
+| 手动插件的默认端口 | `47821` | `47821`（随包补丁） |
+| CLI 安装器的默认端口 | — | 从 `47831` 起探测并持久化所选端口 |
+| Hook 参数标记 | `--dsh-bridge-hook-v1` | 不变，有意保留 |
+
+- 运行 `dsh-codex-subagent install --replace` 退役旧的 profile 依赖与 bundle、cordis 行、旧 MCP 服务和本桥 Hook。不传 `--replace` 时旧注册保持不动，并打印警告。
+- 旧的 1.x 数据（`~/.dsh/bridge/`）**不会迁移**：留在原处，2.0 不读取。需要旧历史请自行备份；新 worker 与历史从 `~/.dsh/codex-subagent/` 开始。
+- 自定义 MCP 客户端（Claude Code、脚本）必须改指新服务名和新 `endpoint.json` 的 URL；Hook 需在 Codex 里重新信任。
+- 除新增的 `approvals`、`approvalTimeoutSeconds` 外，插件配置键不变；`orchestrator`、`routes`、`projectRoutes`、`prices` 与预算会保留，但行 id 变了，若自定义过旧行请把配置复制到 `codex-subagent` 行。
 
 ## 开发
 
-使用 `npm run pack:release` 在 `output/` 生成安装包。发布包按版本区分内部模块路径，避免宿主热加载入口时复用旧模块。若宿主未重新加载入口，请重启 DSH，并通过 MCP 握手或 `dsh_policy` 核对版本。先运行 `npm run test:compat`，再把新旧两个安装包放在 `output/` 中，使用 `node integration/upgrade.mjs 0.24.0` 可在仓库内的独立目录验证同进程升级、重载、回退和卸载。
-
 ```bash
-npm test
-npm run test:compat
-npm run test:codex
+npm install
+npm run build       # tsc，并把 panel/locale/文档复制进自包含的 dist/
+npm run typecheck   # tsc --noEmit
+npm test            # 先构建，再 node --test test/*.test.mjs
+npm run test:unit   # 只跑测试（使用 dist/，需先构建）
+npm run pack:release  # 构建并在 output/ 生成 npm tarball
+npm run test:compat   # 可选：对真实 DSH 0.2/0.3 依赖树的运行时矩阵
+npm run test:codex    # 可选：对安装的 Codex CLI 做 Hook 检查
 ```
 
-`npm test` 检查桥的行为和 MCP 工具契约。`npm run test:compat` 在仓库 `node_modules` 中按版本安装 DSH 测试包，使用 0.2.1-rc.5、0.3.0-rc.1、0.3.0-rc.2 的会话和选模组件运行隔离 Hook、回环 MCP、限流切换、独立评审和返工验收。桌面命令传输和模型回答由测试模拟，不使用你的账号。可选的 `npm run test:codex` 需要本机 Codex CLI，会在隔离目录中检查 Hook 安装、信任状态和移除。
-
-```
-index.js              wiring: apply() + re-exports
-src/constants.js      versions, limits, policy text
-src/utils.js          JSON-RPC helpers, argument validation, sleep
-src/settings.js       defaults and config resolution
-src/tools.js          tool schemas
-src/policy.js         the standing instruction
-src/questions.js      ask_user_question takeover and reporting
-src/sessions.js       session reads, waits, model and workspace placement
-src/guards.js         dispatch rate limits
-src/registry.js       worker registry persistence and capacity
-src/workflows.js      dependencies, ownership, revisions and review
-src/routing.js        project settings, model candidates and costs
-src/tracking.js       operation boundaries and usage
-src/worktrees.js      isolated Git changes
-src/checks.js         observed test and build outcomes
-src/codex-hooks.js    Codex hook configuration
-panel/                local task dashboard
-src/http.js           loopback server, JSON-RPC, tool dispatch
-src/api.js            the bridge API the tools call
-```
-
-测试覆盖 MCP 工具契约、并发派发、问答、用户接手、模型路由、取消与恢复、升级和端口冲突。
+源码是 TypeScript：`src/`、根目录 `index.ts` / `client.ts`；构建产出 `dist/`，它是唯一发布的产物且自包含（面板资源、locale、skills、`cordis.patch.yml` 以及重写过的 `dist/package.json`）。`dist/` 由 `npm run build` 生成，不纳入版本库。测试从 `dist/index.js` 导入，所以务必先构建再跑。移植的模块暂时保留 `// @ts-nocheck`，后续逐步补类型。
 
 ## 相关插件
 
-| 插件 | 说明 |
-| --- | --- |
-| **dsh-subagent-bridge**（本仓库） | 通过 MCP 将任务派给 DSH Worker，由调用方验收结果 |
-| [dsh-predict](https://github.com/Dogtiti/dsh-predict) | 预测下一条指令并显示为占位文字，`Tab` 采纳 |
-| [dsh-input-history](https://github.com/Dogtiti/dsh-input-history) | 输入框中按 `↑` / `↓` 回填历史消息 |
-| [dsh-quota-meter](https://github.com/Dogtiti/dsh-quota-meter) | 在模型选择器旁显示供应商额度余量 |
-| [dsh-provider-icons](https://github.com/Dogtiti/dsh-provider-icons) | 在模型名旁显示供应商品牌 logo |
+| 插件 | 作用 |
+|---|---|
+| [dsh-predict](https://github.com/Dogtiti/dsh-predict) | 把下一条指令预测为占位文本；`Tab` 接受 |
+| [dsh-input-history](https://github.com/Dogtiti/dsh-input-history) | 在输入框用 `↑` / `↓` 回看历史消息 |
+| [dsh-quota-meter](https://github.com/Dogtiti/dsh-quota-meter) | 在模型选择器旁显示供应商额度 |
+| [dsh-provider-icons](https://github.com/Dogtiti/dsh-provider-icons) | 在模型名旁显示供应商标识 |
 
 ## 许可
 

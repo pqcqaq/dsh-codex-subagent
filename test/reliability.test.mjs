@@ -146,7 +146,7 @@ test('a refused task prompt immediately removes its turn listener', async (t) =>
   const h = await host(t)
   h.setPromptMode('throw')
   await assert.rejects(h.api.task({ prompt: 'a', timeoutSeconds: 10 }), /response lost/)
-  assert.equal(h.listeners.size, 0)
+  assert.equal(h.listeners.size, 1) // the persistent approval/request router
 })
 
 test('registry writes report failures, recover, and leave no partial temporary files', async (t) => {
@@ -194,7 +194,7 @@ test('an explicitly refused blocking task rolls back its provisional record', as
   assert.equal(result.accepted, false)
   assert.equal(h.state.workers.size, 0)
   assert.equal(h.state.dispatched.size, 0)
-  assert.equal(h.listeners.size, 0)
+  assert.equal(h.listeners.size, 1)
 })
 
 test('blocking continuation invalidates the existing worker cache without adding a second record', async (t) => {
@@ -230,7 +230,7 @@ test('extra: task cancellation releases waiter promptly', async (t) => {
   const result = await h.api.task({ prompt: 'a', timeoutSeconds: 1, signal: controller.signal })
   assert.equal(result.status, 'cancelled')
   assert.ok(Date.now() - start < 500)
-  assert.equal(h.listeners.size, 0)
+  assert.equal(h.listeners.size, 1)
 })
 test('extra: continuation preserves fresh answer across cold restart', async (t) => {
   const h = await host(t)

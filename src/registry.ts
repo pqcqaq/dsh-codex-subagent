@@ -27,6 +27,8 @@ function prune(state, settings) {
     for (const map of [state.baseline, state.readFloor, state.dispatched, state.owned]) map?.delete(w.sessionId)
     state.questionAnswerers?.get(w.sessionId)?.()
     state.questionAnswerers?.delete(w.sessionId)
+    for (const waiter of [...(state.pendingApprovals?.values?.() ?? [])])
+      if (waiter.sessionId === w.sessionId) waiter.settle?.('cancelled', 'worker was pruned from the registry')
   }
   if (state.operations?.size > MAX_OPERATIONS) {
     const pinned = new Set([...state.workers.values()].map(w => w.operationId))
@@ -57,6 +59,7 @@ export function saveWorkers(settings, state) {
     cursors: state.cursors,
     version: 1,
     workers: [...state.workers.values()],
+    approvals: state.approvalAudit ?? [],
     baselines: Object.fromEntries(state.baseline ?? new Map()),
     readFloors: Object.fromEntries(state.readFloor ?? new Map()),
   }, null, 2) + '\n'
@@ -75,7 +78,7 @@ export function saveWorkers(settings, state) {
       state.persistenceError = `worker registry persistence failed: ${String(error?.message ?? error)}`
       try {
         if (state.onPersistenceError !== undefined) state.onPersistenceError(state.persistenceError)
-        else console.warn(`subagent-bridge: could not save ${settings.workersFile}: ${String(error?.message ?? error)}`)
+        else console.warn(`dsh-codex-subagent: could not save ${settings.workersFile}: ${String(error?.message ?? error)}`)
       } catch { /* Logging must not break a dispatch. */ }
       await rm(temporary, { force: true }).catch(() => {})
     }
@@ -99,6 +102,18 @@ export async function loadWorkers(settings, state) {
   state.dailyUnpriced = parsed?.dailyUnpriced ?? {}
   state.preferences = parsed?.preferences ?? {}
   state.cursors = parsed?.cursors ?? {}
+  /* Pending requests cannot survive a process restart: their waiting tool call
+   * is gone. Reconcile them as cancelled and keep the audit trail readable. */
+  state.approvalAudit = []
+  state.pendingApprovals ??= new Map()
+  const restoredAt = Date.now()
+  for (const entry of Array.isArray(parsed?.approvals) ? parsed.approvals : []) {
+    if (typeof entry?.id !== 'string' || typeof entry?.sessionId !== 'string') continue
+    if (entry.resolvedAt === undefined || entry.outcome === undefined) {
+      state.approvalAudit.push({ ...entry, outcome: 'cancelled', decision: 'cancelled', resolution: 'bridge restarted before a decision', resolvedAt: restoredAt })
+    } else state.approvalAudit.push(entry)
+  }
+  if (state.approvalAudit.length > 200) state.approvalAudit.splice(0, state.approvalAudit.length - 200)
   state.workflows ??= new Map()
   for (const flow of Array.isArray(parsed?.workflows) ? parsed.workflows : []) {
     if (typeof flow?.id !== 'string' || !Array.isArray(flow.tasks)) continue
@@ -131,6 +146,7 @@ export async function loadWorkers(settings, state) {
       taskName: entry.taskName,
       sessionId: entry.sessionId,
       ...(typeof entry.workflowId === 'string' ? { workflowId: entry.workflowId } : {}),
+      ...(typeof entry.permission === 'string' ? { permission: entry.permission } : {}),
       ...(typeof entry.operationId === 'string' ? { operationId: entry.operationId } : {}),
       ...(entry.worktree ? { worktree: entry.worktree } : {}),
       status: entry.status === 'closed' ? 'closed' : 'open',

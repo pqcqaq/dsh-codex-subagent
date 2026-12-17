@@ -7,7 +7,7 @@ description: 交给 DSH / 开个 worker 时使用；把自足任务当 subagent 
 
 当 Codex Hook 要求编排或用户明确要求「编排模式」时先调用 `dsh_policy({cwd})`，以插件返回的模式、分工、路由和验收规则为准。`off` 停用编排，`manual` 需要明确要求，`auto` 为默认，`strict` 要求通过 DSH 执行开发任务。使用 `dsh_orchestrate` 和 `dsh_workflow`，不再额外启动原生 subagent 或嵌套团队。普通的单个 worker 调用沿用下文。
 
-DSH 是通过 `dsh-bridge` MCP 接上来的另一个编码代理。用法和"给自己开一个 subagent"一样：**给它一个自足的任务，等它把这一轮干完并返回结论。**
+DSH 是通过 `dsh-codex-subagent` MCP 接上来的另一个编码代理。用法和"给自己开一个 subagent"一样：**给它一个自足的任务，等它把这一轮干完并返回结论。**
 
 > **最重要的一条：任务没跑完，不许结束回合。**
 > Codex 原生的 subagent 会把结果**推送**回来、自动唤醒你；这个桥是**拉取**式的 —— 你结束回合，结果就没人接收了，用户只能人工来叫你回去。所以：只要还有 `running` 的 worker，就必须继续调 `dsh_wait`（或 `dsh_read_result` 看过程），直到全部到终态。

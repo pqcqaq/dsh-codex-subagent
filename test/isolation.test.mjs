@@ -90,7 +90,7 @@ test('retired CLI tools have no module, API, panel or MCP entry point', async ()
     assert.equal(key in config, false)
   const route = dashboardRoute(ctx, api)
   for (const action of ['status', 'apply']) {
-    const response = await route.fetch(new Request('http://dsh.internal/api/subagent-bridge', {
+    const response = await route.fetch(new Request('http://dsh.internal/api/codex-subagent', {
       method: 'POST', headers: { 'x-bridge-panel': '1', origin: 'http://localhost:3000', host: 'localhost:3000' },
       body: JSON.stringify({ action: 'reverse', args: { action, confirm: true, codex: true, claude: true } }),
     }))

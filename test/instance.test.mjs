@@ -23,7 +23,8 @@ async function fixture(t) {
   const options = { dashboard: true, port: await port(), endpointFile: join(dir, 'endpoint.json'), workersFile: join(dir, 'workers.json') }
   function start(extra = {}) {
     const registered = []
-    let stop, complete
+    let complete
+    const stops = []
     const ready = new Promise(resolve => { complete = resolve })
     const ctx = {
       logger: { info: () => complete('online'), warn: msg => complete(msg) },
@@ -32,12 +33,14 @@ async function fixture(t) {
         registered.push(name)
         if (name === 'connection') fn({ effect: setup => setup(), connection: { fetch: { register: r => registered.push(r) } } })
       },
-      effect: setup => { stop = setup() },
+      /* DSH runs every registered effect disposer. Keep them all: the plugin
+       * installs the approval waterfall as a second effect once online. */
+      effect: setup => { const dispose = setup(); if (typeof dispose === 'function') stops.push(dispose) },
       get: () => undefined,
     }
     apply(ctx, { ...options, ...extra })
     let closed
-    const close = () => closed ??= stop()
+    const close = () => closed ??= (async () => { for (const dispose of stops.reverse()) await dispose() })()
     t.after(close)
     return { close, ready, registered }
   }
@@ -58,12 +61,12 @@ test('normal plugin entry, panel, exclusive files, failed port bind, reload and 
   assert.equal(await first.ready, 'online')
   assert.deepEqual(first.registered.slice(0, 2), ['session/event', 'connection'])
   assert.equal(first.registered.includes('tools'), false)
-  const html = await first.registered[2].fetch(new Request('http://dsh.internal/api/subagent-bridge'))
+  const html = await first.registered[2].fetch(new Request('http://dsh.internal/api/codex-subagent'))
   const page = await html.text()
   assert.match(page, /id="profile"/)
   assert.match(page, /id="installHooks"/)
   assert.doesNotMatch(page, /reverseSession|反向调度/)
-  const assets = await first.registered[2].fetch(new Request('http://dsh.internal/api/subagent-bridge?asset=app.js'))
+  const assets = await first.registered[2].fetch(new Request('http://dsh.internal/api/codex-subagent?asset=app.js'))
   const app = await assets.text()
   assert.doesNotMatch(app, /reverseSession|bindReverseSettings/)
   const { Script } = await import('node:vm')

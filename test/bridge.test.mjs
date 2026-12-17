@@ -75,7 +75,7 @@ test('reports the MCP handshake for a supported version', async () => {
   const { api } = apiUnderTest()
   const reply = await handleJsonRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, api)
   assert.equal(reply.result.protocolVersion, '2025-03-26')
-  assert.equal(reply.result.serverInfo.name, 'dsh-subagent-bridge')
+  assert.equal(reply.result.serverInfo.name, 'dsh-codex-subagent')
   assert.deepEqual(reply.result.capabilities.tools, { listChanged: false })
 })
 
@@ -106,6 +106,7 @@ test('lists the bridge tools', async () => {
     'dsh_list_sessions',
     'dsh_status', 'dsh_result', 'dsh_logs', 'dsh_cancel', 'dsh_usage', 'dsh_worktree',
     'dsh_batch', 'dsh_policy', 'dsh_orchestrate', 'dsh_workflow',
+    'dsh_permissions', 'dsh_approvals', 'dsh_decide_approval',
   ])
   assert.deepEqual(reply.result.tools[0].inputSchema.required, ['prompt'])
   assert.match(reply.result.tools[0].description, /subagent/)
@@ -211,7 +212,7 @@ test('serves JSON-RPC over HTTP with the capability token', async () => {
     })
     assert.equal(listed.status, 200)
     const reply = await listed.json()
-    assert.equal(reply.result.tools.length, 20)
+    assert.equal(reply.result.tools.length, 23)
 
     const notification = await fetch(bridge.url, {
       method: 'POST',

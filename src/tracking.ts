@@ -6,6 +6,7 @@ import { finishOperation, operationReport } from './operations.js'
 import { account, dayKey, estimate } from './routing.js'
 import { saveWorkers } from './registry.js'
 import { pendingQuestion, releaseQuestions } from './questions.js'
+import { addApprovalListener, pendingApprovalFor } from './approvals.js'
 import { isHostContext, requestIdOf as rpcId } from './sessions.js'
 
 const activity = (event) =>
@@ -204,11 +205,14 @@ export async function refreshStored(ctx, state, settings, op) {
 export function describe(ctx, state, op) {
   const session = ctx.get('sessions')?.get?.(op.sessionId)
   const pending = !op.endedAt && !op.queued && session ? pendingQuestion(ctx, op.sessionId, state) : undefined
+  const approval = !op.endedAt && !op.queued && session ? pendingApprovalFor(state, op.sessionId) : undefined
   let status = op.status
   if (!op.endedAt && status === 'accepted') {
     status = !session
       ? 'offline'
-      : pending
+      : approval
+        ? 'waiting_approval'
+        : pending
         ? 'waiting'
         : op.cancelRequested
           ? 'cancelling'
@@ -233,6 +237,7 @@ export function describe(ctx, state, op) {
     lastActivityAt: op.lastActivityAt ?? op.startedAt,
     step: op.logs?.findLast((e) => e.step != null)?.step,
     pendingQuestion: pending,
+    ...(approval === undefined ? {} : { pendingApproval: approval }),
     budget: op.budget,
     estimatedCost: op.estimatedCost,
     currency: op.currency,
@@ -284,20 +289,27 @@ export function onSessionEvent(ctx, state, settings, session, event) {
 
 // One short-lived subscription per waiting call. Poll only as a fallback for
 // legacy hosts and question waiters without a corresponding session event.
-export function nextActivity(ctx, ids, ms, signal) {
+export function nextActivity(ctx, ids, ms, signal, state) {
   return new Promise((resolve) => {
     let off
+    let offApproval
     const done = () => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', done)
       off?.()
+      offApproval?.()
       resolve()
     }
     const timer = setTimeout(done, Math.max(0, Math.min(ms, 1200)))
+    if (state !== undefined) {
+      offApproval = addApprovalListener(state, () => {
+        if (ids.some((id) => pendingApprovalFor(state, id))) done()
+      })
+    }
     off = ctx.on?.('session/event', (session, event) => {
       if (
         ids.includes(session?.id) &&
-        ['turn/end', 'tool/call', 'assistant/message', 'user/message'].includes(event.type)
+        ['turn/end', 'tool/call', 'assistant/message', 'user/message', 'approval/asked', 'approval/decided'].includes(event.type)
       )
         done()
     })

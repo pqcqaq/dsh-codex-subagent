@@ -309,7 +309,7 @@ test('worktree keeps the original project untouched until explicit file selectio
 test('owner panel handles scoped configuration and never exposes an arbitrary tool proxy', async (t) => {
   const h = await fixture(t)
   const route = dashboardRoute(h.ctx, h.api)
-  const url = 'http://localhost/api/subagent-bridge'
+  const url = 'http://localhost/api/codex-subagent'
   const call = (action, args, headers = { 'x-bridge-panel': '1' }) =>
     route.fetch(new Request(url, { method: 'POST', headers, body: JSON.stringify({ action, args }) }))
   assert.match(await (await route.fetch(new Request(url))).text(), /模型分工/)

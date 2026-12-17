@@ -26,8 +26,8 @@ let url
 try {
   await writeFile(config.workersFile, JSON.stringify({ version: 1, workers: [saved], baselines: { [saved.sessionId]: 7 } }))
   for (const version of [previous, current, current, previous]) {
-    npm('install', resolve('output/dsh-subagent-bridge-' + version + '.tgz'))
-    const root = file('node_modules/dsh-subagent-bridge')
+    npm('install', resolve('output/dsh-codex-subagent-' + version + '.tgz'))
+    const root = file('node_modules/dsh-codex-subagent')
     const manifest = JSON.parse(await readFile(join(root,'package.json')))
     assert.equal(manifest.version, version)
     const ctx = new Context()
@@ -49,7 +49,7 @@ try {
       assert.ok(response, 'plugin failed to start')
       const versionLoaded = (await response.json()).result.serverInfo.version
       assert.equal(versionLoaded, version)
-      assert.equal(route?.path, manifest.dsh?.client ? '/api/subagent-bridge' : undefined)
+      assert.equal(route?.path, manifest.dsh?.client ? '/api/codex-subagent' : undefined)
       if (version === current) {
         const call = async (name, args) => {
           const reply = await fetch(url, {
@@ -75,8 +75,8 @@ try {
     assert.equal(route, undefined)
     assert.equal(await fetch(url).then(()=>true,()=>false), false)
   }
-  npm('uninstall', 'dsh-subagent-bridge')
-  await assert.rejects(readFile(file('node_modules/dsh-subagent-bridge/package.json')), /ENOENT/)
+  npm('uninstall', 'dsh-codex-subagent')
+  await assert.rejects(readFile(file('node_modules/dsh-codex-subagent/package.json')), /ENOENT/)
   console.log('uninstall OK')
 } finally {
   await rm(home, { recursive:true, force:true })

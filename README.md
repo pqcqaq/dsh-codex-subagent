@@ -1,335 +1,381 @@
-# dsh-subagent-bridge
-
-> Delegate tasks to DeepSeek Harness from Codex, Claude Code or another MCP client. Track progress and review the results.
+# dsh-codex-subagent
 
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![dsh](https://img.shields.io/badge/DSH-%5E0.2.1--0%20%7C%7C%20%5E0.3.0--rc.1-2f6fed)](https://github.com/deepseek-ai/deepseek-harness)
 
-[中文说明](README.zh-CN.md)
+DeepSeek Harness subagent bridge for Codex — formerly `dsh-subagent-bridge`.
 
-**[Version 1.0.0](https://www.npmjs.com/package/dsh-subagent-bridge/v/1.0.0)** includes the task panel, model routing and optional Codex hooks. Existing users should read the [upgrade notes](#upgrade-notes).
+**[English](README.md) · [中文](README.zh-CN.md)**
 
-The plugin runs inside the Harness host and exposes a loopback MCP endpoint. It uses the host’s session, model and workspace services without reading DSH credentials.
+A local MCP server hosted by a DSH plugin. Codex (or Claude Code) hands a self-contained task to DeepSeek Harness and gets the finished answer back in one tool call; several workers can run in parallel, each on its own model and project. The plugin also ships a task panel, model routing, optional Codex hooks, a CLI installer, and — new in 2.0 — DSH permission presets with Codex-routed tool approvals.
 
-## Orchestration mode
-
-Choose **Tasks → 模型分工** in the DSH composer. Keep planning and acceptance in your current Codex conversation and choose DSH execution models once. After connecting the MCP server below, select **Codex Hook → 一键配置** in the local panel and review both hooks in **Codex Settings → Hooks** or CLI `/hooks`. The default mode is **auto**. Ask for development work in plain language. Without the hook, request orchestration explicitly or select the MCP prompt `orchestrate`. No personal skill is required.
-
-[Routing, workflows, task panel, budgets and Git isolation](ORCHESTRATION.md#english)
+**Version 2.0.0** is the TypeScript rewrite. It keeps the 1.0 behaviour and adds the CLI installer, permission presets and approval routing. Names, state locations and the default port changed; existing users should read the [upgrade notes](#upgrade-notes-from-1x).
 
 ## Highlights
 
-- **One tool call, one answer.** `dsh_task` opens a session, delivers the message, blocks until the turn ends, and returns only the final assistant text.
-- **Parallel workers.** `dsh_spawn` returns immediately; `dsh_wait` blocks until any of them settles.
-- **Per-call model and project.** Pin a worker to `provider/model` and file it under a named workspace without touching profile defaults.
-- **Queue or steer.** Choose whether a follow-up waits for the running turn or is inserted into it.
-- **Unattended by default.** Workers are told to assume a reasonable default instead of stopping to ask.
-- **Session isolation.** Dispatch, questions and results stay within Bridge-managed worker sessions.
+- **One call, one answer.** `dsh_task` opens a DSH session in `cwd`, delivers the prompt verbatim as a user message, waits for the turn to finish and returns the answer, usage and the files it touched.
+- **Parallel workers.** `dsh_spawn` returns immediately; `dsh_wait` blocks until any worker finishes; `dsh_followup` reuses an existing conversation.
+- **Model and project per call.** `model` overrides the project routing for one worker; `cwd`, `workspace`, `agent_preset` and `type` pick where and how it runs.
+- **Queue or steer.** `dsh_followup` queues another turn; `mode: "steer"` delivers into the running turn.
+- **Unattended by default.** A worker only asks when it cannot safely proceed and reports the assumptions it made.
+- **Permissions and approvals.** Choose a DSH permission preset per worker, and let the bridge pause a worker for tool approval so the caller can allow or reject it.
+- **Team mode and orchestration.** Optional DSH Team tools, a project policy, a local task panel, and `dsh_batch` / `dsh_orchestrate` / `dsh_workflow` for dependency graphs with verification.
+- **Session isolation.** Workers only see sessions created by this bridge; ownership checks run before every read, dispatch or cancel.
 
 ## Requirements
 
-- DeepSeek Harness `^0.2.1-0 || ^0.3.0-rc.1`.
+- DeepSeek Harness `^0.2.1-0 || ^0.3.0-rc.1` (both the 0.2 and 0.3 model-selection APIs are supported).
+- A standalone Node.js 20 or newer. Node 22+ is recommended, and the Codex hook runtime prefers a standalone Node 22+ install over the DSH Electron runtime.
+- Codex CLI/desktop for the MCP registration and the optional hooks. Claude Code works as an MCP client too.
 
 ## Install
 
+### Option A — CLI installer (recommended)
+
+The installer does the DSH plugin registration, the MCP registration, the hook installation and the health checks that used to be manual steps. Build from a checkout, then run `install`:
+
 ```bash
-git clone https://github.com/Dogtiti/dsh-subagent-bridge
+git clone https://gitea.51mars.com/pqc/dsh-codex-subagent.git
+cd dsh-codex-subagent
+npm install
+npm run build
+node dist/src/cli.js install
 ```
 
-Open **Plugins → Add** in DSH and pick that directory. On start the plugin listens on `127.0.0.1:47821` and writes the endpoint file:
+`install` uses these defaults:
+
+- DSH home: `$DSH_HOME`, else `~/.dsh`; profile: `desktop`; Codex home: `$CODEX_HOME`, else `~/.codex`.
+- Bridge state directory: `~/.dsh/codex-subagent/` (`endpoint.json`, `workers.json`, `install.json`).
+- A loopback port that starts at **47831**, keeps the port of a live endpoint if there is one, and otherwise picks the first free port in the next 200 ports (then an ephemeral port). The selected port is persisted in the profile's `cordis.patch.yml` row.
+- The MCP server name **`dsh-codex-subagent`** in `$CODEX_HOME/config.toml`.
+- Two Codex command hooks (`UserPromptSubmit`, `PreToolUse`) in `$CODEX_HOME/hooks.json`, backed by a generated runtime under `$CODEX_HOME/dsh-codex-subagent/`.
+
+What the command changes:
+
+1. Copies the self-contained build into `<dsh-home>/profiles/<profile>/node_modules/dsh-codex-subagent`.
+2. Adds the package to the profile `package.json` (`dependencies` and `dsh.profile.bundles`) and upserts the `cordis.patch.yml` row `id: codex-subagent`, `name: dsh-codex-subagent` with `port`, `dashboard: true`, `endpointFile` and `workersFile`.
+3. Generates (or reuses) the loopback token, creates the state directory with mode `0700`, seeds `endpoint.json` (mode `0600`) and an empty `workers.json` when missing.
+4. Registers the Codex MCP server and, unless skipped, merges the two hooks into `hooks.json` — other entries are preserved.
+5. Writes a backup of every file it touches first and rolls back if any step fails. Backups and legacy bridge data are kept.
+
+Then:
+
+1. Restart DSH Desktop (or reload the desktop profile) so the plugin row loads.
+2. Restart Codex so it picks up the MCP server and hooks, and trust the hooks when prompted (Codex Settings → Hooks, or `/hooks`).
+3. Run `dsh-codex-subagent doctor` (or `node dist/src/cli.js doctor`). To put the command on `PATH`, run `npm link` from the checkout once; the package exposes both `dsh-codex-subagent` and `dsh-subagent`.
+
+Common `install` options:
+
+| Option | Effect |
+|---|---|
+| `--port <port>` | Loopback port (1–65535). Default: keep a live endpoint, else 47831. |
+| `--no-hooks` | Do not install or modify Codex hooks. |
+| `--no-mcp` | Do not register the MCP server in Codex `config.toml`. |
+| `--replace` | Replace an existing install/payload and retire a legacy `dsh-subagent-bridge` registration (profile entries, cordis row, legacy MCP server and hooks). |
+| `--force` | Overwrite the payload and regenerate the endpoint even when the install looks healthy. |
+
+### Option B — add the plugin in DSH
+
+```bash
+npm install
+npm run build
+```
+
+In DSH open **Plugins → Add** and pick the checkout root (or the self-contained `dist/` directory). The bundled `cordis.patch.yml` inserts the row `id: codex-subagent`, `name: dsh-codex-subagent` with `port: 47821` and `dashboard: true`.
+
+A manual plugin install listens on **47821** by default; the CLI installer deliberately probes from **47831** so it does not collide with the bridge it replaces, and persists whichever port it selected in the profile config. Either way the endpoint file is `~/.dsh/codex-subagent/endpoint.json`. Dashboard access is limited to the host's owner; restart DSH after adding the plugin. For a DSH profile other than `desktop`, pass `--profile <name>` to the CLI commands.
+
+### CLI reference
+
+`dist/src/cli.js` is the entry point behind both bin names. Global options (accepted before or after a subcommand):
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print machine-readable JSON. Errors are written to stderr as one JSON line (`{ "ok": false, "error": "…" }`). |
+| `--dsh-home <dir>` | DSH home directory (default `$DSH_HOME` or `~/.dsh`). |
+| `--profile <name>` | DSH profile to manage (default `desktop`). |
+| `--codex-home <dir>` | Codex home directory (default `$CODEX_HOME` or `~/.codex`). |
+| `--state-dir <dir>` | Bridge state directory (default `<dsh-home>/codex-subagent`). |
+| `--endpoint-file <file>` | Bridge endpoint file (default `<state-dir>/endpoint.json`). |
+| `--mcp-name <name>` | MCP server name in Codex `config.toml` (default `dsh-codex-subagent`). |
+| `--package-root <dir>` | Package root containing `dist/` (default: this build). |
+| `--timeout <seconds>` | Seconds to wait for an MCP tool call (default 300; must be in (0, 3600]). |
+| `-V, --version` | Print the CLI version. |
+
+| Command | What it does |
+|---|---|
+| `install` | Install or update the plugin and register the Codex MCP server + hooks. Options above. |
+| `status` | Show install, endpoint, Codex MCP/hook and legacy registration status. Exit code 1 unless installed. Never prints the token. |
+| `doctor` | End-to-end checks: Node version, payload, profile dependency/bundle, cordis row and its config, endpoint file/liveness, MCP registration, hooks, legacy row. Exit code 1 if any check fails. |
+| `uninstall [--force]` | Back up and remove the hook handlers and runtime, MCP registration, cordis row, profile dependency/bundle, payload, `endpoint.json` and `install.json`. Keeps `workers.json` (workers, preferences, history, approval audit), backups and legacy bridge data. Refuses while a live endpoint answers unless `--force` is passed. |
+| `tools [name]`, alias `tool` | List the 23 MCP tools, or show one tool's description, aliases, schema flags and input schema. |
+| `call <tool> --args '<json>' [--raw]` | Call any bridge tool with a JSON arguments object. `--raw` adds the raw JSON-RPC result to `--json` output. |
+| `mcp-call <method> [--params '<json>']` | Send a raw JSON-RPC method (for example `ping` or `tools/list`) to the running bridge. |
+| `dsh_<tool>` | Shortcut command for each MCP tool (for example `dsh_task`), with schema flags generated from its input schema. See below. |
+
+Every `dsh_*` tool has a shortcut command with an optional lowercase alias — `dsh_task`/`task`, `dsh_spawn`/`spawn`, `dsh_followup`/`followup`, `dsh_close`/`close`, `dsh_answer`/`answer`, `dsh_list_workers`/`list-workers`, `dsh_dispatch`/`dispatch`, `dsh_wait`/`wait`, `dsh_read_result`/`read-result`, `dsh_list_sessions`/`list-sessions`, `dsh_result`/`result`, `dsh_logs`/`logs`, `dsh_cancel`/`cancel`, `dsh_usage`/`usage`, `dsh_worktree`/`worktree`, `dsh_batch`/`batch`, `dsh_policy`/`policy`, `dsh_orchestrate`/`orchestrate`, `dsh_workflow`/`workflow`, `dsh_permissions`/`permissions`, `dsh_approvals`/`approvals`, `dsh_decide_approval`/`decide-approval`. `dsh_status` has no alias because `status` is the installer's command. Each shortcut accepts `--args '<json>'`, `--raw` plus per-schema flags: boolean properties become `--flag`, numbers `--n <n>`, strings and enums `--name <value>` (enums validated), arrays are repeatable and accept comma-separated values or a JSON array, objects take JSON. Per-schema flags override keys from `--args`. For example:
+
+```bash
+dsh-codex-subagent status --json
+dsh-codex-subagent doctor
+dsh-codex-subagent tools dsh_task
+dsh-codex-subagent dsh_status --worker api
+dsh-codex-subagent task --prompt "Summarize README.md" --cwd D:\\repo
+dsh-codex-subagent call dsh_task --args '{"prompt":"Summarize README.md","cwd":"D:\\\\repo"}'
+dsh-codex-subagent mcp-call ping --json
+```
+
+Exit codes: `0` success; `1` failure, tool error, `status` for a not-installed profile, or `doctor` with a failed check. Tool calls go to the already running bridge over its authenticated loopback JSON-RPC endpoint; the CLI reads the token from the endpoint file and never prints it or accepts it in argv. With `--json`, a tool call prints `{ ok, tool, isError, text, result? }`.
+
+## Connect Codex
+
+`dsh-codex-subagent install` registers the server automatically:
+
+```toml
+# $CODEX_HOME/config.toml (normally ~/.codex/config.toml)
+[mcp_servers.dsh-codex-subagent]
+url = "http://127.0.0.1:47831/mcp/<token>"
+```
+
+For a manual plugin install, add the server yourself with the `url` from `~/.dsh/codex-subagent/endpoint.json`:
+
+```bash
+codex mcp add dsh-codex-subagent --url "http://127.0.0.1:<port>/mcp/<token>"
+```
+
+For Claude Code:
+
+```bash
+claude mcp add --transport http dsh-codex-subagent "http://127.0.0.1:<port>/mcp/<token>" --scope user
+```
+
+The endpoint file is written by the plugin when it starts and looks like this:
 
 ```json
 {
-  "url": "http://127.0.0.1:47821/mcp/<token>",
-  "port": 47821,
+  "url": "http://127.0.0.1:47831/mcp/<token>",
+  "port": 47831,
   "token": "<token>",
-  "pid": 12345,
-  "startedAt": "2026-10-22T12:30:00.000Z"
+  "pid": 1234,
+  "startedAt": "2026-01-01T00:00:00.000Z"
 }
 ```
 
-`~/.dsh/bridge/endpoint.json`, directory `0700`, file `0600`.
+The directory is `0700` and the file `0600`. After installing, run `dsh-codex-subagent status` to confirm that the endpoint is reachable and the MCP URL matches. If you add the plugin by hand, use the URL from this file; do not reuse an old bridge's URL.
 
-## Connect
+## Codex hooks
 
-### Codex
+The hook helpers are optional: without them the MCP tools still work; they only add the policy lookup that Codex performs before a turn and before a tool call.
 
-```bash
-codex mcp add dsh-bridge --url "$(node -p "require(process.env.HOME+'/.dsh/bridge/endpoint.json').url")"
-codex mcp list                # verify
-```
+- `dsh-codex-subagent install` writes two command hooks to `$CODEX_HOME/hooks.json`: `UserPromptSubmit` (policy lookup, title “DSH · 读取编排策略”) and `PreToolUse` (title “DSH · 检查执行方式”; matches `Bash`, `apply_patch`, `Edit`, `Write`, `spawn_agent`, `Agent` and `mcp__.+__dsh_(spawn|task|dispatch|batch|followup)`). It keeps every other entry and backs up the previous file.
+- The generated runtime lives in `$CODEX_HOME/dsh-codex-subagent/`; on Windows a `dsh-codex-hook.cmd` wrapper is used so the hook does not depend on the DSH Electron runtime.
+- The hook handlers carry the `--dsh-bridge-hook-v1` argv marker, kept from 1.0 on purpose: both the old and new bridge folders are inspected so a first install replaces stale legacy hooks instead of leaving duplicates behind.
+- Review and trust both hooks in Codex Settings → Hooks or with `/hooks` after installing. Wait for a plugin update: `status` and `doctor` report hooks as `stale`/failed when the runtime no longer matches; re-run `install` to refresh them.
+- `dsh-codex-subagent uninstall` removes only bridge-owned hooks and their runtime. `--no-hooks` skips hook installation entirely.
+- Tool approvals from DSH are bridged over the MCP connection, not through hooks; see [Permissions and approvals](#permissions-and-approvals).
 
-To disconnect later, run `codex mcp remove dsh-bridge`.
+## Use
 
-The desktop app and the CLI share `~/.codex/config.toml`, so both see it. The token lives in the URL path, so no environment variable is needed — the desktop app cannot receive custom ones when launched from Finder. `Authorization: Bearer <token>` works too.
-
-### Claude Code
-
-```bash
-claude mcp add --transport http dsh-bridge "$(node -p "require(process.env.HOME+'/.dsh/bridge/endpoint.json').url")" --scope user
-```
-
-## Usage
+A task is a self-contained work order: the prompt is delivered verbatim as a normal user message, so include the goal, the scope and the acceptance criteria. Do not mention your own tools or role framing — the worker has none of them.
 
 ```js
-// Synchronous: wait for the turn, get the answer
-dsh_task({ prompt: "Review the error handling in src/bridge.ts", cwd: "/repo" })
+// One call, one answer.
+dsh_task({
+  prompt: "Fix the failing login test in src/login.ts. Acceptance: `npm test -- login` passes; report the files changed and the command output.",
+  cwd: "/work/shop",
+})
 
-// Dispatch in parallel. Handle the first result or question, then wait for remaining workers.
-dsh_spawn({ task_name: "audit_api", message: "…", cwd: "/repo" })
-dsh_spawn({ task_name: "audit_ui",  message: "…", cwd: "/repo" })
-dsh_wait({ targets: ["audit_api", "audit_ui"], timeoutMs: 240000 })
+// Two workers in parallel; collect both before ending the turn.
+dsh_spawn({ task_name: "api",  message: "Add the /orders/:id/refund endpoint and tests…", cwd: "/work/shop" })
+dsh_spawn({ task_name: "web",  message: "Add the refund button to OrderDetail…",        cwd: "/work/shop" })
+dsh_wait({ targets: ["api", "web"], timeoutMs: 240000 })
 
-// Continue an existing worker
-dsh_followup({ worker: "audit_api", message: "Expand item 3 and attach a patch" })
+// Continue the same conversation.
+dsh_followup({ worker: "api", message: "Address the review comment on error codes." })
 ```
 
-## Tools
+`dsh_task` blocks up to `timeoutSeconds` (default and maximum 240) and returns the final answer, the report and any worktree changes. A result with `status: "timeout"` and `running: true` means the worker is still working: keep the turn open and call `dsh_wait` with the original session id; never redispatch the same task. The MCP client aborts tool calls after 300 seconds, which is why no timeout may exceed 240.
 
-| Tool | Purpose |
-| --- | --- |
-| `dsh_policy` / `dsh_orchestrate` / `dsh_workflow` | Read policy, start orchestration and verify outcomes |
-| `dsh_batch` | Schedule independent or dependent tasks |
-| `dsh_status` / `dsh_result` / `dsh_logs` | Check progress, results and activity |
-| `dsh_cancel` / `dsh_worktree` / `dsh_usage` | Cancel work, inspect isolated changes and estimate spending |
-| `dsh_task` | Synchronous dispatch: create session, deliver, block to end of turn, return the final answer, plus `operationId`, `requestId`, `usage` and the model the worker actually used |
-| `dsh_spawn` | Asynchronous dispatch: returns `task_name` + `sessionId` immediately |
-| `dsh_followup` | Another round on an existing worker, reusing its context |
-| `dsh_wait` | Wait on several workers at once; returns when any reaches a terminal state |
-| `dsh_close` | Close a worker and free its slot (the session stays) |
-| `dsh_answer` | Answer a worker's question (limited — see below) |
-| `dsh_list_workers` | List workers started by this bridge and their live status |
-| `dsh_dispatch` | Deliver one message to a Bridge-created session and return `requestId` and `seqAtDispatch` |
-| `dsh_read_result` | Long-poll the assistant text produced after `seqAtDispatch` |
-| `dsh_list_sessions` | List session metadata only (id, title, cwd, running, last activity) |
+Before the first call, `dsh_policy` returns the project's orchestration mode, planning and routing rules. For multi-task work with dependencies and verification, use the orchestration flow: `dsh_orchestrate` (or `dsh_batch`) returns a `workflowId`; `dsh_workflow` inspects it and accepts feedback; do not resubmit a batch to wait on it. See [ORCHESTRATION.md](ORCHESTRATION.md) for the project policy format, task-panel behaviour, acceptance rules and recovery flow.
 
-Starting in RC6, MCP lists, continues, targets and forks only sessions created by this Bridge. Earlier records without proof of creation retain their saved receipts. Start a new worker if the session is offline or a user has continued it in DSH. Answer a pending question before closing a worker or dispatching another task to it. `dsh_read_result` returns text within retained dispatch windows. Workflows reuse matching DSH projects by default. Pass `workspace: true` to create one.
+### Streamed results and control
 
-Startup claims exclusive access to the endpoint and worker files and binds the port before restoring jobs. Conflicts leave the running endpoint intact. Back up and inspect the worker file if the plugin reports an unreadable or unsupported format.
+- `dsh_dispatch` delivers one message into a session this bridge created and returns `seqAtDispatch`; `dsh_read_result` long-polls that session from `sinceSeq` and returns as soon as assistant text appears, the turn ends, or `waitSeconds` expires (at most 55; default `readWaitSeconds`). Only sessions this bridge dispatched to are readable.
+- `dsh_result` re-reads a retained answer, its observed checks and current worktree changes, even after another call consumed it; `dsh_status` reports live activity and usage, `dsh_logs` returns up to 50 scoped events, `dsh_usage` aggregates retained usage by project, type and model (day is UTC `YYYY-MM-DD`).
+- `dsh_list_workers` lists the workers this bridge started; `dsh_list_sessions` lists bridge-created sessions with metadata only (id, title, working directory, running state, last activity — never message content).
+- `dsh_cancel` cancels the active turn only and reports whether the cancel was confirmed; check `confirmed` before retrying. `dsh_worktree` inspects isolated changes; `action: "apply"` or `"cleanup"` needs `confirm: true` and explicit user authorization.
 
-### Model
+## Permissions and approvals
+
+**Permission presets.** `dsh_spawn`, `dsh_task`, `dsh_followup`, `dsh_batch` (batch default or per task) and `dsh_orchestrate` (workflow default or per task) accept `permission`:
+
+| Value | Effect |
+|---|---|
+| `read-only` | The worker may inspect files but not change the workspace. |
+| `workspace-write` | The worker may edit inside its workspace. |
+| `danger-full-access` | The worker may edit and run without workspace confinement. |
+| `auto` | Use the host's automatic approval review preset. Available only when `dsh-experimental-auto-review` is loaded and registered its auto preset on the host. |
+
+Omitting `permission` inherits the DSH default and never changes the user's default preset. A per-task value wins over the batch/workflow default. The preset is applied before the worker's first prompt; later calls keep the worker's current preset unless they pass `permission` again. If a preset is unavailable or the switch fails, the dispatch returns an explicit error — it never silently falls back. Call `dsh_permissions` (read-only) to see which presets this Host offers and whether bridge approval routing is active.
+
+**Approval routing.** With the default `approvals: true`, when DSH raises an `approval/request` for a Bridge-managed worker, the bridge intercepts it and pauses the turn. `dsh_wait`, `dsh_task`, `dsh_status`, `dsh_batch` and `dsh_workflow` then report `status: "waiting_approval"` with a `pendingApproval` (`id`, `worker`, `taskName`, `sessionId`, `toolName`, `reason`, `requestedAt`, `expiresAt`) and its `next` hint. Resolve it in the same turn:
 
 ```js
-dsh_task({ prompt: "…", model: "zai-coding-cn/glm-5.3", reasoningEffort: "max" })
-dsh_spawn({ task_name: "review", message: "…", model: "opencode-go/deepseek-v4.1-flash" })
+dsh_approvals({ worker: "api" })
+dsh_decide_approval({ id: "apr_…", decision: "allow-once", reason: "run the repository tests" })
+dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
-- `provider/model`; a bare model id keeps the current default provider.
-- `reasoningEffort` is optional and model-dependent.
-- Omitted means the session is untouched.
-- The switch happens before the first prompt, so the worker's first turn already runs on it, and the profile default model is not modified.
+`allow-once` permits only that single tool call; `reject` denies it. Repeating the same decision is idempotent and returns `alreadyResolved: true`. Requests expire after `approvalTimeoutSeconds` (default 600, range 1–86400). A timeout, aborted tool call, closed/pruned worker or bridge restart marks the request `cancelled` and never allows it. Decisions are appended to the approval audit in `workers.json` (last 200 entries); unresolved requests from a previous process come back as `cancelled` when the registry is loaded. With `approvals: false` — or on a host that lacks `approval/request` — the bridge does not intercept and DSH's native approval flow applies. Only Bridge-managed worker sessions are affected.
 
-### Team mode
+## Choose a model
 
-`dsh_task` and `dsh_spawn` accept `team: true` to enable DSH Team mode on the worker's root session before its first message, so the worker starts with the shared task board and teammate tools. It requires a Host that composes `@deepseek-ai/dsh-agent-team`; without it the call fails with an explicit error instead of silently degrading. `dsh_followup` keeps the worker's existing mode.
+`model` takes `provider/model` (for example `zai-coding-cn/glm-5.3`); a bare model id keeps the current default provider. `reasoningEffort` selects the level when the model offers one. `type` picks a configured task category. An explicit `model` beats `type`, which beats project routing, which beats the DSH default. The operation report records the model that actually ran. On DSH 0.2 the bridge uses `selectForNextRequest`; on 0.3 it uses `agent.model.select` — you do not need to choose.
 
-### Workspace
+## Team mode
 
-DSH groups sessions into projects; a new session lands under "Ungrouped" unless its directory is already a project.
+Pass `team: true` on spawn/task/followup to enable DSH Team mode for that worker before its first message, so it gets the shared task board and teammate tools. The host must compose the DSH Team modules; without them the call returns a clear error. Team members are DSH features, not nested bridge workers. Requires DSH 0.3.
+
+## Workspace
+
+`workspace: true` creates a DSH project (workspace) for `cwd` when none owns that directory, titled after its last path segment; `workspace: "<name>"` chooses the title. Without it the worker joins the project that owns `cwd` or the default project. `dsh_status` returns the project. Use `isolation: "worktree"` (on spawn/task/followup) to run the worker in a separate git worktree under `worktreeRoot`; only a clean tree can be removed, and applying selected files requires explicit user authorization and `confirm: true`. Nothing is committed.
+
+## Queue or steer
+
+By default `dsh_followup` queues a message and starts a new turn when the current one ends. `mode: "steer"` delivers into the running turn (it does not interrupt a running tool call) and returns the sequence at which to read the answer with `dsh_read_result`. `dsh_task` refuses a session that is already running unless you pass `mode: "steer"`.
+
+## Unattended workers
+
+With `assumeDefaults: true`, a worker resolves reversible ambiguities itself using the smallest reasonable default and lists them in an assumptions section; it only asks when the choice can change the result, the scope or the contract. Interactive `ask_user_question` turns are still reported as `pendingQuestion` by `dsh_wait` / `dsh_status` / `dsh_task`, with the question id, header, options and whether multiple answers are allowed. Answer every id exactly once:
 
 ```js
-dsh_task({ prompt: "…", cwd: "/repo/clawer", workspace: true })    // create, titled after the directory
-dsh_spawn({ task_name: "w1", message: "…", cwd: "/repo/clawer", workspace: "Clawer" })
-dsh_task({ prompt: "…", cwd: "/repo/clawer" })                     // reuse only
+dsh_answer({ worker: "api", answers: { "q-1": { selected: ["PostgreSQL"], custom: "Use the existing cluster" } } })
+dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
-Missing directories are created first (registration requires an existing directory). An existing project is reused without retitling. The result carries `workspace: { id, title, path }`. A failure here never fails the dispatch.
-
-### Queue or steer
-
-DSH's "sending while busy" has exactly two behaviours:
-
-| `mode` | Behaviour |
-| --- | --- |
-| `queue` (default) | Wait for the current turn, then deliver as a new turn |
-| `steer` | Insert into the current turn; the model sees it at the next step |
-
-```js
-dsh_followup({ worker: "w1", message: "Only touch files under src from here", mode: "steer" })
-```
-
-Two measured facts:
-
-1. **`steer` does not interrupt a running tool call.** A worker inside `sleep 90` only sees the message when that call returns (70s in our test). Stopping it is the UI's cancel action, not a delivery mode.
-2. **`steer` does not open a new turn** — the turn number stays the same, so the bridge waits for the *current* turn to end. Waiting for the next one blocks until the timeout.
-
-`dsh_task` refuses a running session unless `mode: "steer"` is given, and the error message says so. A steered reply shares the turn with the original task, so the bridge anchors the answer on its own user message rather than the turn's last assistant text.
-
-### Unattended workers
-
-A worker that calls `ask_user_question` waits for a human. When the caller is another agent, nobody is there. So the bridge appends a standing instruction to every delegated task:
-
-```
-(If information is missing, or a choice between options is required, pick the most
- reasonable default, finish the task, and state the assumption in one line. Do not
- hand the decision back to the user and do not call ask_user_question.)
-```
-
-On by default (`assumeDefaults: false` disables it). Batch and orchestration workflows skip this instruction, as do prompts that already mention `ask_user_question`.
-
-Replace the wording with `assumptionPolicy` — Chinese, for instance:
-
-```yaml
-config:
-  assumptionPolicy: "如果缺少必要信息，直接采用最合理的默认做法做完，并在结果里用一行说明你的假设。"
-```
-
-### Questions (`pendingQuestion`)
-
-If a worker does ask, `dsh_wait` reports it:
-
-```jsonc
-{
-  "status": { "w1": "running" },
-  "pendingQuestion": {
-    "callId": "call_abc",
-    "questions": [{ "id": "mode", "question": "Which mode?", "options": [{ "label": "Fast" }] }]
-  },
-  "next": "blocked on a question: answer it with dsh_answer, or call dsh_wait again"
-}
-```
-
-`dsh_answer({ worker, answers: [{ id: "mode", selected: ["Fast"] }] })` submits a batch.
-
-**Host compatibility**  The bridge can answer an open question when the host sends it to the bridge listener. Otherwise it tries the continued-question API. Use DSH if it returns `answered: false`.
-
-## Upgrade notes
-
-When upgrading from `0.24.x` or an earlier release candidate, let active tasks finish and back up `workers.json`. Back it up again before a rollback because older versions can overwrite workflow history.
-
-RC6 and RC7 could report `interrupted` when DSH added workspace instructions, runtime context, a skill catalog or time information. This was fixed in RC8. Check the DSH session and file changes before retrying an affected task. The worker may have continued.
-
-- **Dispatch direction.** Codex and Claude Code can still send work to DSH over MCP with `dsh_dispatch`. RC7 removes the reverse tools `codex_dispatch` and `claude_dispatch` that launched local CLIs. The plugin ignores their settings. You can remove any manually copied `delegate-to-external-agent` skill.
-- **Connections and history.** Keep the port and endpoint file to reuse your existing MCP connection. Use `dsh_wait` to read saved results. Start a new worker if the bridge cannot verify that it created an older session.
-- **Task panel.** New installations enable the panel by default. If the Tasks button is missing in the DSH composer after upgrading, add `dashboard: true` to the plugin's `config` and reload the plugin.
-- **Automatic orchestration.** Install or update the optional Codex hooks in the task panel, then review and trust the commands in Codex. Upgrading the plugin alone leaves Codex settings unchanged.
+`assumptionPolicy` adds project-specific rules ("when in doubt …"). On older hosts that do not emit interactive questions, workers cannot ask; `dsh_wait` returns `timeout` or `running` and the worker may still be waiting. DSH 0.3 exposes the question tool; DSH 0.2 does not.
 
 ## Configuration
 
+Settings are the `config` object of the plugin row in the profile's `cordis.patch.yml` (or the DSH plugin configuration UI). The bundled patch is:
+
 ```yaml
 - insert:
-    - id: subagent-bridge
-      name: 'dsh-subagent-bridge'
+    - id: codex-subagent
+      name: 'dsh-codex-subagent'
       config:
-        port: 47821
+        port: 47831          # 47821 for the bundled patch; the CLI installer persists its choice here
         dashboard: true
+        approvals: true
+        endpointFile: ~/.dsh/codex-subagent/endpoint.json
+        workersFile: ~/.dsh/codex-subagent/workers.json
 ```
 
-| Key | Default | Description |
-| --- | --- | --- |
-| `enabled` | `true` | Master switch; when off, no listener and no endpoint file |
-| `port` | `47821` | Loopback port; fixed so the client URL survives restarts |
-| `orchestrator.mode` | `auto` | Codex policy. Choose `auto`, `manual`, `strict` or `off`. Automatic activation requires trusted hooks. |
-| `dashboard` | `false`, enabled by the bundled patch | Show an owner-only task panel in the DSH composer |
-| `endpointFile` | `~/.dsh/bridge/endpoint.json` | Where the endpoint and token are written |
-| `maxResultChars` | `20000` | Cap on a single result payload (the head is kept) |
-| `taskTimeoutSeconds` | `240` | `dsh_task` wait cap (client may override, max 240) |
-| `assumeDefaults` | `true` | Append the decide-and-continue instruction |
-| `assumptionPolicy` | *(empty)* | Replacement text for the instruction; empty uses the built-in English default |
-| `workersFile` | `~/.dsh/bridge/workers.json` | Worker registry (`0600`), written to a temp file and renamed so a crash cannot truncate it |
-| `maxHops` | `1` | Legacy compatibility. Zero disables dispatch. Positive values allow dispatch to DSH. |
-| `dispatchPerMinute` | `10` | Dispatches allowed per window |
-| `dispatchWindowMs` | `60000` | Window length |
-| `maxWorkers` | `12` | Global worker cap |
-| `workerTtlMs` | `86400000` | Records stop counting once stale |
-| `waitTimeoutMs` | `240000` | Default `dsh_wait` timeout |
-| `readWaitSeconds` | `45` | Default `dsh_read_result` long-poll |
-
-If the port is busy, the host logs a startup warning and preserves the existing endpoint file.
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Set `false` to load nothing. |
+| `port` | `47821` | Loopback port. `install --port` rewrites it. |
+| `dashboard` | `false` | Enable the local dashboard route (the patch sets `true`). |
+| `orchestrator` | `{}` | Orchestration policy overrides (`mode: auto | manual | strict | off`, etc.). See ORCHESTRATION.md. |
+| `routes`, `projectRoutes` | `{}` | Model routing per task `type` and per project. |
+| `prices`, `currency` | `{}`, `USD` | Usage pricing table and display currency. |
+| `dailyBudget`, `taskBudget` | `null` | Optional spend caps. |
+| `worktreeRoot` | `~/.codex/worktrees` | Where isolated worktrees live. |
+| `endpointFile` | `~/.dsh/codex-subagent/endpoint.json` | Endpoint discovery file; the token lives here. |
+| `workersFile` | `~/.dsh/codex-subagent/workers.json` | Registry, history, usage, preferences, approval audit. `0600`, atomic rename. |
+| `maxResultChars` | `20000` | Cap on retained result text returned to the caller. |
+| `readWaitSeconds` | `45` | Default long-poll window for `dsh_read_result`. |
+| `assumeDefaults` | `true` | Let workers make and report reversible assumptions. |
+| `assumptionPolicy` | `""` | Extra project-specific assumption rules. |
+| `taskTimeoutSeconds` | `240` | Default/maximum blocking time for `dsh_task` and `dsh_wait` (1–240). |
+| `waitTimeoutMs` | `240000` | Default `dsh_wait` budget (1000–240000 ms). |
+| `maxWorkers` | `12` | Global worker/concurrency slot count. |
+| `workerTtlMs` | `86400000` | Idle worker retention before pruning. |
+| `dispatchPerMinute`, `dispatchWindowMs` | `10`, `60000` | Dispatch rate limit. |
+| `maxHops` | `1` | Legacy; retained for compatibility. |
+| `approvals` | `true` | Intercept `approval/request` for Bridge-managed workers (`false`: DSH native flow). |
+| `approvalTimeoutSeconds` | `600` | Pending approval expiry, clamped to 1–86400. |
 
 ## Guardrails
 
-**Rate.** `dispatchPerMinute` (default 10) catches bursts and tight retry loops:
-
-```
-rate limit: 10 dispatches per 60s reached; retry in 23s
-```
-
-**Slots.** 12 workers in one global pool, shared by every working directory. A finished worker keeps its slot until `dsh_close`; records older than 24h stop counting. Blocking `dsh_task` calls are registered but do not consume a slot.
-
-**Workspaces.** `workspaceRegistry.create` dedupes by canonical path only, so several projects may share one title. A create whose title already names a different directory is refused instead: the worker stays ungrouped and the result carries `workspace: { skipped: true, reason: 'duplicate-title', title, existingPath, path }`. Reusing the project that owns the directory is unaffected.
-
-**Persistence.** `workers.json` keeps the registry and each turn's baseline: workers survive a restart, finished ones replay their cached answer, cold sessions report `offline`, and the retention target is 200 records. Active work and unresolved worktrees can exceed that target.
-
-**Security.** Loopback only; every request needs the token in the path or a bearer header, compared in constant time; the token is generated once and persisted. Holding the endpoint file is equivalent to being able to send messages to sessions — keep its `0600`/`0700` permissions. DSH's own sandbox and approval rules still apply to anything delivered.
+- **Rate limit.** At most `dispatchPerMinute` dispatches per `dispatchWindowMs`; the error tells you when to retry (`rate limit: 10 dispatches per 60s reached; retry in 23s`).
+- **Concurrency.** `maxWorkers` slots are shared by every worker the bridge manages; a spawned worker keeps its slot after its turn ends until `dsh_close` (or until it has been idle for `workerTtlMs`). Blocking `dsh_task` waiters do not consume another slot, and an in-flight spawn reserves one before its first await so parallel spawns cannot overshoot the limit.
+- **Workspace dedupe.** `workspace: true` (or a title) creates or reuses the DSH project for the canonical `cwd`. A project title can only name one directory: if the requested title is already used by a different path, the bridge does not create a second project and reports `skipped: true, reason: "duplicate-title"` with the existing project's path. Project writes are serialised per host to keep parallel spawns from racing; omit `workspace` to only reuse an existing project.
+- **Persistence.** Results are retained in `workers.json` (last 200 operations), results survive restarts, and unanswered questions and pending approvals never auto-allow. Approval decisions keep the last 200 audit entries.
+- **Security.** The MCP listener binds `127.0.0.1` only; every request needs the per-install token, compared in constant time; files containing it (`endpoint.json`, `workers.json`, Codex `config.toml`) are written `0600`. The hook command carries only a plugin-owned argv marker, never the token. Never commit or paste `endpoint.json` or the MCP URL.
 
 ## How it works
 
 ```
-Codex / any MCP client
-  │  POST /mcp/<token>   JSON-RPC (stateless, single JSON response)
+Codex / Claude Code
+  │ MCP over loopback
   ▼
-dsh-subagent-bridge (inside the host process)
-  · node:http on 127.0.0.1:47821
-  · initialize / tools/list / tools/call / ping
-  · sessionController.prompt({ sessionId, requestId, mode, content })
-  · sessions.get(id).snapshotEvents() to read text back
+dsh-codex-subagent plugin in DSH ── workers ──▶ DSH sessions / agents
+  │  tools → api → registry (workers.json)            │
+  │  hooks → /api/codex-subagent (panel, local only)  ▼
+  └─ shares the same session event stream as DSH ◀── model + tools + acceptance
 ```
 
-The protocol is a stateless subset of streamable HTTP: each POST returns one `application/json` body and nothing is pushed, so results are collected by long polling. The server stops waiting the moment the client disconnects.
+The plugin starts the MCP server when its cordis row loads. Every tool call validates its arguments, resolves a worker, talks to the DSH host through `ctx` (agents, sessions, model selection, tools, events) and then waits on DSH session events. The dashboard route is local-owner only and returns the same status and history the tools see.
 
 ## Optional skill
 
-Automatic orchestration uses MCP and Codex hooks without requiring a personal skill. For skill-based delegation, the repository includes `deepseek-worker`.
-
-```bash
-mkdir -p ~/.codex/skills && cp -R skills/deepseek-worker ~/.codex/skills/
-```
+For skill-based delegation, the repository includes `skills/deepseek-worker/SKILL.md` (`deepseek-worker`). Automatic orchestration uses MCP and Codex hooks and does not need a personal skill. To use it, add the skill to Codex's skills directory or point Codex at this repository.
 
 ## Compatibility
 
-- DSH `^0.2.1-0 || ^0.3.0-rc.1` (`engines.dsh`).
-- MCP protocol versions `2025-06-18`, `2025-03-26`, `2024-11-05`; unknown versions fall back to the newest.
-- Model selection is scoped to a worker. The 0.2 adapter depends on the host’s `selectForNextRequest` method. The 0.3 adapter uses `agent.model.select`. If the only available selector saves profile defaults, routing stops.
+- **MCP protocol versions:** `2025-06-18`, `2025-03-26` and `2024-11-05` are accepted; the server answers with the negotiated version. `tools/list`, `tools/call`, `ping` and `initialize` are supported.
+- **DSH:** both `0.2.x` (session/model API without team tooling) and `0.3.x` (team mode, interactive questions) are supported; the runtime matrix checks the two dependency trees separately. Node.js `>=20`.
+- **Codex:** MCP over HTTP and command hooks; the hook schema was verified against the installed Codex CLI.
 
 ## Reliability and recovery
 
-- Every prompt records its session and request ID before dispatch. A lost response is reported as an unknown outcome; inspect `dsh_list_workers` and the existing session before retrying. Explicit refusals restore the previous worker state and do not consume a new slot.
-- Closing releases a slot. A follow-up can reopen the worker after capacity checks; a close during preparation prevents that pending prompt from being sent.
-- Cancelling `dsh_task` cancels its wait, not necessarily the Host's ongoing turn. Use `dsh_wait` to inspect the existing task rather than dispatching it again.
-- Result cursors cannot read assistant text before this bridge's first dispatch to the session. Later cursors can still revisit earlier bridge-dispatched results.
+- `workers.json` is written atomically (`0600`, temp file + rename) and is the source of truth for workers, operations, daily usage, preferences, cursors, baselines and approval audit. A corrupt file is reported rather than silently reset.
+- After a DSH or bridge restart, workers are reattached to their sessions by stored ids; a turn whose worker is no longer running is reported as `closed`/`offline`/`not_found` instead of being redispatched. In-flight question waiters fail with `Bridge stopped` on shutdown and come back as `cancelled`.
+- A timed-out `dsh_wait` does not cancel the worker; call `dsh_wait` again with the same targets. Only `dsh_cancel` cancels the active turn, and it reports whether the cancel was confirmed.
+- `dsh_status` and `dsh_logs` expose the last 50 scoped events per worker; `dsh_result` / `dsh_read_result` read the retained answer, even after another call consumed it.
+- The bridge refuses to start a second instance on the same `workers.json`; the endpoint file's pid lets `status` and `doctor` report whether the previous process is still alive.
+- Upgrade path: `dsh-codex-subagent install --replace`, restart DSH and Codex, trust the hooks again, then `doctor`.
+
+## Upgrade notes from 1.x
+
+Version 2.0 renames the package and several identities so the new bridge can coexist with the old one during an upgrade:
+
+| Thing | 1.x (`dsh-subagent-bridge`) | 2.0 (`dsh-codex-subagent`) |
+|---|---|---|
+| npm package / plugin row `name` | `dsh-subagent-bridge` | `dsh-codex-subagent` |
+| plugin row `id` | `subagent-bridge` | `codex-subagent` |
+| MCP server name | `dsh-bridge` | `dsh-codex-subagent` |
+| State dir (`endpoint.json`, `workers.json`) | `~/.dsh/bridge/` | `~/.dsh/codex-subagent/` |
+| Hook runtime dir | `$CODEX_HOME/dsh-subagent-bridge/` | `$CODEX_HOME/dsh-codex-subagent/` |
+| Default port, manual plugin | `47821` | `47821` (patch) |
+| Default port, CLI installer | — | probes from `47831`, persists the pick |
+| Hook argv marker | `--dsh-bridge-hook-v1` | unchanged, on purpose |
+
+- Run `dsh-codex-subagent install --replace` to retire the old profile dependency/bundle, cordis row, legacy MCP server and bridge-owned hooks. Without `--replace` the old registration is left alone and a warning is printed.
+- Existing 1.x data under `~/.dsh/bridge/` is **not migrated**: it stays where it is and is not read by 2.0. Back it up if you need the old history; new workers and history start in `~/.dsh/codex-subagent/`.
+- Custom MCP clients (Claude Code, scripts) must be re-pointed at the new server name and the new `endpoint.json` URL. Hooks must be trusted again in Codex.
+- The plugin config keys are unchanged apart from the new `approvals` and `approvalTimeoutSeconds`; `orchestrator`, `routes`, `projectRoutes`, `prices` and budgets carry over, but the row id changed so copy them into the `codex-subagent` row if you customised the old one.
 
 ## Development
 
-Run `npm run pack:release` to create the installable archive in `output/`. Release builds version their internal module paths to avoid stale imports when the host reloads the entry. If the host keeps the old entry, restart DSH and check the MCP handshake or `dsh_policy` version. After `npm run test:compat`, keep both archives in `output/` and run `node integration/upgrade.mjs 0.24.0` to exercise in-process upgrade, reload, rollback and uninstall in a temporary repository directory.
-
 ```bash
-npm test
-npm run test:compat
-npm run test:codex
+npm install
+npm run build       # tsc + copies panel/locale/docs into a self-contained dist/
+npm run typecheck   # tsc --noEmit
+npm test            # build, then node --test test/*.test.mjs
+npm run test:unit   # tests only (uses dist/, run build first)
+npm run pack:release  # build + create the npm tarball in output/
+npm run test:compat   # opt-in runtime matrix against real DSH 0.2/0.3 trees
+npm run test:codex    # opt-in hook check against the installed Codex CLI
 ```
 
-`npm test` exercises the bridge and the MCP tool contract. `npm run test:compat` installs isolated DSH test packages under `node_modules`. It runs a Hook, loopback MCP, fallback, independent review and revision with session and model components from 0.2.1-rc.5, 0.3.0-rc.1 and 0.3.0-rc.2. Desktop transport and provider replies are simulated. No model account is required. The optional `npm run test:codex` requires the local Codex CLI. It checks installation, trust status and removal in an isolated user directory.
+Sources are TypeScript in `src/` and `index.ts` / `client.ts`; the build emits `dist/`, which is the only shipped artifact and is self-contained (panel assets, locale, skills, `cordis.patch.yml` and a rewritten `dist/package.json`). `dist/` is generated by `npm run build` and is not tracked. Tests import from `dist/index.js`, so always build before running them. The ported modules keep `// @ts-nocheck` while they are migrated incrementally.
 
-```
-index.js              wiring: apply() + re-exports
-src/constants.js      versions, limits, policy text
-src/utils.js          JSON-RPC helpers, argument validation, sleep
-src/settings.js       defaults and config resolution
-src/tools.js          tool schemas
-src/policy.js         the standing instruction
-src/questions.js      ask_user_question takeover and reporting
-src/sessions.js       session reads, waits, model and workspace placement
-src/guards.js         dispatch rate limits
-src/registry.js       worker registry persistence and capacity
-src/workflows.js      dependencies, ownership, revisions and review
-src/routing.js        project settings, model candidates and costs
-src/tracking.js       operation boundaries and usage
-src/worktrees.js      isolated Git changes
-src/checks.js         observed test and build outcomes
-src/codex-hooks.js    Codex hook configuration
-panel/                local task dashboard
-src/http.js           loopback server, JSON-RPC, tool dispatch
-src/api.js            the bridge API the tools call
-```
+## Related plugins
 
-Tests cover the MCP contract, concurrent dispatch, questions, manual takeover, routing, cancellation, recovery, upgrades and port conflicts.
-
-## Related
-
-| Plugin | Description |
-| --- | --- |
-| **dsh-subagent-bridge** (this repo) | Send tasks to DSH workers over MCP and review the results in the calling agent |
+| Plugin | Adds |
+|---|---|
 | [dsh-predict](https://github.com/Dogtiti/dsh-predict) | Predicts the next instruction as placeholder text; `Tab` accepts |
 | [dsh-input-history](https://github.com/Dogtiti/dsh-input-history) | `↑` / `↓` in the composer to recall previous messages |
 | [dsh-quota-meter](https://github.com/Dogtiti/dsh-quota-meter) | Provider quota next to the model picker |

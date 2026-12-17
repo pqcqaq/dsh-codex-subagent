@@ -15,6 +15,8 @@ import { askable, attachQuestionAnswerer, pendingQuestion, releaseQuestions, que
 import { assertCapacity, needsSlot, rememberOutcome, resolveWorker, saveWorkers } from './registry.js'
 import { archiveUnused, attachToWorkspace, enableTeamMode, finalAnswer, firstDeliveredMessageSeq, isHostContext, lastTurn, readOnce, safeTitle, waitForTurnEnd, workerStatus, workspaceOptions } from './sessions.js'
 import { scopeTools, releaseTools } from './context.js'
+import { applyPermission, assertPermissionAvailable, permissionInfo, rememberPermission } from './permissions.js'
+import { approvalList, cancelApprovalsForSession, decideApproval as resolveApprovalDecision, installApprovals, pendingApprovalFor, pendingApprovals } from './approvals.js'
 
 
 /** Build a create request that forwards an agent preset only when one was named. */
@@ -25,7 +27,7 @@ function createRequest(cwd, agentPreset) {
   return request
 }
 
-export function createApi(ctx, state, settings) {
+export function createApi(ctx, state, settings, options = {}) {
   /* Callers may hand in a bare bookkeeping object; fill in what the api needs. */
   state.dispatched = state.dispatched ?? new Set()
   state.owned ??= new Set()
@@ -36,6 +38,9 @@ export function createApi(ctx, state, settings) {
   state.pendingDispatch ??= new Set()
   state.workers = state.workers ?? new Map()
   state.recent = state.recent ?? []
+  state.pendingApprovals ??= new Map()
+  state.approvalAudit ??= []
+  state.approvalWaiters ??= new Set()
   state.onPersistenceError ??= (message) => {
     if (ctx.logger?.warn !== undefined) ctx.logger.warn(message)
     else console.warn(message)
@@ -67,11 +72,16 @@ export function createApi(ctx, state, settings) {
     if (state.openQuestions?.has(sessionId) || pendingQuestion(ctx, sessionId, state))
       throw new Error('Answer the pending question with dsh_answer before continuing or closing this worker')
   }
+  const checkApprovals = sessionId => {
+    if (pendingApprovalFor(state, sessionId))
+      throw new Error('Decide the pending approval with dsh_decide_approval before continuing this worker')
+  }
   const claimDispatch = (sessionId, created = false) => {
     if (state.disposed) throw new Error('Bridge stopped')
     if (!created) {
       requireOwned(sessionId)
       checkQuestions(sessionId)
+      checkApprovals(sessionId)
     }
     if (state.pendingDispatch.has(sessionId) || resolveWorker(state, sessionId)?.record?.dispatchState === 'dispatching') throw new Error(`a dispatch to ${sessionId} is still being accepted; inspect it before retrying`)
     state.pendingDispatch.add(sessionId)
@@ -228,9 +238,56 @@ export function createApi(ctx, state, settings) {
     return { operation, rollback, unknown, accepted, checkActive }
   }
 
+  /* Approval ownership is decided when the request reaches our prepended
+   * `approval/request` listener. Only a live, still-open operation that the
+   * Bridge itself dispatched is allowed to block on an approval; a handed-off
+   * or externally continued session must keep using DSH's native routing. */
+  const ownsApproval = (sessionId) => {
+    if (state.disposed || !state.owned?.has(sessionId)) return false
+    const record = [...state.workers.values()].find(w => w.sessionId === sessionId)
+    if (!record || record.handedOff) return false
+    let active = false
+    for (const op of state.operations.values()) {
+      if (op.sessionId !== sessionId || op.endedAt) continue
+      if (refresh(ctx, state, settings, op)) void saveWorkers(settings, state)
+      if (record.handedOff || op.handedOff || op.endedAt) continue
+      if (op.status === 'accepted' || op.status === 'unknown' || op.status === 'dispatching') active = true
+    }
+    return active
+  }
+  const installApprovalRouting = () => {
+    if (state.approvalRoutingInstalled) return
+    state.approvalRoutingInstalled = true
+    installApprovals(ctx, state, settings, ownsApproval)
+  }
+  /* The plugin entry defers this until the bridge is actually online: a
+   * failed port bind or a registry error must not leave an approval
+   * waterfall behind. Direct createApi() callers (tests, embedders) get the
+   * listener immediately unless they opt into deferral. */
+  if (options?.deferApprovals === true) state.installApprovalRouting = installApprovalRouting
+  else installApprovalRouting()
+
   const api = {
     ...management(ctx, state, settings),
     codexHooks: codexHooks(settings, state),
+    async permissions() {
+      return {
+        ...permissionInfo(ctx),
+        approvalRouting: settings.approvals === false ? 'native' : (state.approvalRouting ?? 'bridge'),
+      }
+    },
+    async approvals(args = {}) {
+      let sessionId
+      if (args.worker !== undefined) {
+        const target = resolveWorker(state, args.worker)
+        if (target === undefined) throw new Error(`unknown worker ${JSON.stringify(args.worker)}`)
+        sessionId = target.sessionId
+      }
+      return approvalList(state, sessionId)
+    },
+    async decideApproval(args) {
+      return resolveApprovalDecision(settings, state, args)
+    },
     async listSessions() {
       const service = controller()
       if (service === undefined || service === null) throw new Error('session controller is unavailable')
@@ -254,15 +311,16 @@ export function createApi(ctx, state, settings) {
       })
     },
 
-    async spawn({ taskName, message, forkTurns, from, cwd, agentPreset, model, reasoningEffort, workspace, mode, team, type, budget, isolation, workflowId }) {
+    async spawn({ taskName, message, forkTurns, from, cwd, agentPreset, model, reasoningEffort, workspace, mode, team, type, budget, isolation, workflowId, permission }) {
       checkBudget(state, settings, budget)
+      if (permission !== undefined) assertPermissionAvailable(ctx, permission)
       const service = controller()
       if (service === undefined || service === null) throw new Error('session controller is unavailable')
       state.reserved ??= new Map()
       if (state.workers.has(taskName) || state.reserved.has(taskName)) throw new Error(`task_name ${JSON.stringify(taskName)} is already in use`)
       const root = typeof cwd === 'string' && cwd !== '' ? cwd : forkTurns === 'all' ? `fork:${String(from)}` : '(default)'
       if (isolation === 'worktree' && forkTurns === 'all') throw new Error('Fork and worktree isolation cannot be combined')
-      let tree, sessionId, admissionAttempted, release
+      let tree, sessionId, admissionAttempted, release, permissionResult
       state.reserved.set(taskName, root)
       try {
         assertCapacity(state, settings, taskName)
@@ -278,6 +336,9 @@ export function createApi(ctx, state, settings) {
           sessionId = (await service.create(createRequest(tree?.path ?? cwd, agentPreset)))?.sessionId
           if (typeof sessionId !== 'string' || sessionId === '') throw new Error('session controller did not return a session id')
         }
+        /* Pin the preset before the first prompt is admitted: permission-presets'
+         * `set()` applies it to this live session immediately. */
+        if (permission !== undefined) permissionResult = applyPermission(ctx, state, settings, sessionId, permission)
         release = claimDispatch(sessionId, true)
         const { appliedModel, remaining, skippedModels } = await routeModel(ctx, state, settings, sessionId, root, { plan, reasoningEffort })
         if (team === true) await enableTeamMode(ctx, sessionId)
@@ -285,6 +346,7 @@ export function createApi(ctx, state, settings) {
         const before = Number(sessions()?.get?.(sessionId)?.seq ?? 0)
         const deliveryMode = mode === 'steer' ? 'steer' : 'queue'
         const record = newRecord(sessionId, root, taskName, true)
+        if (permission !== undefined) rememberPermission(record, permission)
         if (tree) record.worktree = tree
         if (workflowId) record.workflowId = workflowId
         const transaction = prepareDispatch(record, before, 'spawn', deliveryMode, undefined, { type, appliedModel, remaining, skippedModels, budget, message, reasoningEffort, workflowId })
@@ -311,6 +373,7 @@ export function createApi(ctx, state, settings) {
         return {
           task_name: taskName, sessionId, accepted: accepted?.accepted === true, fork_turns: forkTurns,
           ...(appliedModel === undefined ? {} : { model: appliedModel }),
+          ...(permissionResult?.applied === undefined ? {} : { permission: permissionResult.applied }),
           ...(placed === undefined ? {} : { workspace: placed }),
           ...operationReport(transaction.operation), ...warning(),
         }
@@ -322,8 +385,9 @@ export function createApi(ctx, state, settings) {
       }
     },
 
-    async followup({ worker, message, model, reasoningEffort, mode, type, budget, retry, workflowId }) {
+    async followup({ worker, message, model, reasoningEffort, mode, type, budget, retry, workflowId, permission }) {
       checkBudget(state, settings, budget)
+      if (permission !== undefined) assertPermissionAvailable(ctx, permission)
       const target = resolveWorker(state, worker)
       if (target === undefined) throw new Error(`unknown worker ${JSON.stringify(worker)}`)
       const service = controller()
@@ -333,12 +397,14 @@ export function createApi(ctx, state, settings) {
       const existing = target.record
       const previous = existing === undefined ? undefined : { ...existing }
       const record = existing ?? newRecord(target.sessionId, '(default)')
-      let transaction
+      let transaction, permissionResult
       try {
         /* Retain main's reopen behavior, but roll it back if no prompt is accepted. */
         if (record.worktree?.removed) throw new Error('Worktree has been removed')
         if (needsSlot(record, settings)) assertCapacity(state, settings)
         takeDispatchSlot(state, settings)
+        if (permission !== undefined) permissionResult = applyPermission(ctx, state, settings, target.sessionId, permission)
+        if (permission !== undefined && record !== undefined) rememberPermission(record, permission)
         record.status = 'open'
         record.updatedAt = Date.now()
         const { appliedModel, remaining, skippedModels } = await routeModel(ctx, state, settings, target.sessionId, record.root, { type, model, reasoningEffort, remaining: retry?.remaining })
@@ -366,6 +432,7 @@ export function createApi(ctx, state, settings) {
         return {
           worker: target.taskName ?? target.sessionId, sessionId: target.sessionId, accepted: accepted?.accepted === true,
           ...(appliedModel === undefined ? {} : { model: appliedModel }),
+          ...(permissionResult?.applied === undefined ? {} : { permission: permissionResult.applied }),
           ...operationReport(transaction.operation), ...warning(),
         }
       } catch (error) {
@@ -380,19 +447,23 @@ export function createApi(ctx, state, settings) {
     async close({ worker }) {
       const target = resolveWorker(state, worker)
       if (target === undefined) throw new Error(`unknown worker ${JSON.stringify(worker)}`)
+      if (target.record !== undefined) checkQuestions(target.sessionId)
+      /* Closing is an explicit cancellation signal for any turn blocked on our
+       * approval route; never leave the worker parked on an orphaned request. */
+      const cancelledApprovals = cancelApprovalsForSession(state, target.sessionId, 'worker closed')
       if (target.record !== undefined) {
-        checkQuestions(target.sessionId)
         state.questionAnswerers?.get(target.sessionId)?.()
         state.questionAnswerers?.delete(target.sessionId)
         target.record.status = 'closed'
         target.record.updatedAt = Date.now()
         await saveWorkers(settings, state)
-      }
-      return { worker: target.taskName ?? target.sessionId, sessionId: target.sessionId, status: 'closed' }
+      } else if (cancelledApprovals > 0) await saveWorkers(settings, state)
+      return { worker: target.taskName ?? target.sessionId, sessionId: target.sessionId, status: 'closed', ...(cancelledApprovals > 0 ? { cancelledApprovals } : {}) }
     },
 
-    async task({ prompt, cwd, sessionId, agentPreset, timeoutSeconds, model, reasoningEffort, workspace, mode, team, signal, type, budget, isolation, retry }) {
+    async task({ prompt, cwd, sessionId, agentPreset, timeoutSeconds, model, reasoningEffort, workspace, mode, team, signal, type, budget, isolation, retry, permission }) {
       checkBudget(state, settings, budget)
+      if (permission !== undefined) assertPermissionAvailable(ctx, permission)
       if (isolation === 'worktree' && sessionId) throw new Error('Isolation requires a new session')
       const service = controller()
       if (service === undefined || service === null) throw new Error('session controller is unavailable')
@@ -402,7 +473,7 @@ export function createApi(ctx, state, settings) {
       takeDispatchSlot(state, settings)
       const started = Date.now()
       let placed
-      let targetId = sessionId, tree, plan, admissionAttempted
+      let targetId = sessionId, tree, plan, admissionAttempted, permissionResult
       const created = targetId === undefined
       if (created) {
         plan = await prepareRoute(ctx, state, settings, cwd || '(default)', { type, model, reasoningEffort, remaining: retry?.remaining })
@@ -410,8 +481,10 @@ export function createApi(ctx, state, settings) {
         try {
           targetId = (await service.create(createRequest(tree?.path ?? cwd, agentPreset)))?.sessionId
           if (!targetId) throw new Error('session controller did not return a session id')
+          if (permission !== undefined) permissionResult = applyPermission(ctx, state, settings, targetId, permission)
         } catch (error) {
           if (tree) await inspectTree(tree, { action: 'cleanup', confirm: true }).catch(() => {})
+          await archiveUnused(ctx, targetId)
           throw error
         }
         if (typeof targetId !== 'string' || targetId === '') throw new Error('session controller did not return a session id')
@@ -426,6 +499,8 @@ export function createApi(ctx, state, settings) {
       let transaction, before, finished, accepted
       const waitController = new AbortController()
       try {
+        if (!created && permission !== undefined) permissionResult = applyPermission(ctx, state, settings, targetId, permission)
+        if (permission !== undefined) rememberPermission(record, permission)
         if (record.status === 'closed') throw new Error('that worker is closed; reopen it with dsh_followup')
         if (needsSlot(record, settings)) {
           assertCapacity(state, settings)
@@ -449,7 +524,7 @@ export function createApi(ctx, state, settings) {
           throw new Error(signal?.aborted ? 'caller cancelled before dispatch' : 'that worker was closed before dispatch')
         }
         const waitSignal = signal === undefined ? waitController.signal : AbortSignal.any([signal, waitController.signal])
-        finished = waitForTurnEnd(ctx, targetId, waitAfter, seconds * 1000, waitSignal)
+        finished = waitForTurnEnd(ctx, targetId, waitAfter, seconds * 1000, waitSignal, state)
         try {
           admissionAttempted = true
           const promptSignal = signal === undefined ? AbortSignal.timeout(30000) : AbortSignal.any([signal, AbortSignal.timeout(30000)])
@@ -471,6 +546,7 @@ export function createApi(ctx, state, settings) {
       }
       let end = await finished
       if (end?.question) end = undefined
+      if (end?.approval) end = undefined
       const answerFrom = deliveryMode === 'steer' ? firstDeliveredMessageSeq(ctx, targetId, before) : before
       const op = transaction.operation
       if (accepted?.accepted === true) {
@@ -478,6 +554,7 @@ export function createApi(ctx, state, settings) {
         if (op.endedAt) await saveWorkers(settings, state)
       }
       const asked = !op.endedAt && !op.queued ? pendingQuestion(ctx, targetId, state) : undefined
+      const pendingApproval = !op.endedAt && record.status === 'open' ? pendingApprovalFor(state, targetId) : undefined
       const nextRoute = fallbackFor(op)
       const timeLeft = seconds - (Date.now() - started) / 1000
       if (nextRoute && !signal?.aborted && timeLeft >= 1 && record.operationId === op.operationId &&
@@ -486,7 +563,7 @@ export function createApi(ctx, state, settings) {
         return { ...next, created, ...(placed && { workspace: placed }), durationMs: Date.now() - started }
       }
       const collected = accepted?.accepted !== true || op.queued ? { text: '', truncated: false } : op.endedAt ? op : finalAnswer(ctx, targetId, answerFrom, settings)
-      const status = accepted?.accepted === false ? 'not-accepted' : asked && !op.endedAt ? 'waiting' : !op.endedAt ? (signal?.aborted ? 'cancelled' : 'timeout')
+      const status = accepted?.accepted === false ? 'not-accepted' : pendingApproval ? 'waiting_approval' : asked && !op.endedAt ? 'waiting' : !op.endedAt ? (signal?.aborted ? 'cancelled' : 'timeout')
         : op.status === 'completed' ? 'completed' : 'turn-' + op.status
       const report = operationReport(op)
       if (op.endedAt && op.worktree && !op.worktree.removed) {
@@ -495,7 +572,15 @@ export function createApi(ctx, state, settings) {
       }
       return {
         sessionId: targetId, created, status,
-        ...(status === 'waiting' ? { running: true, pendingQuestion: asked, next: 'Use dsh_answer then dsh_wait.' } : status === 'timeout' ? {
+        ...(permissionResult?.applied === undefined ? {} : { permission: permissionResult.applied }),
+        ...(status === 'waiting_approval' ? {
+          running: true, pendingApproval, pendingApprovals: pendingApprovals(state, targetId),
+          next: 'An approval is pending for this worker. Call dsh_decide_approval with the pendingApproval.id (decision "allow-once" or "reject"), then call dsh_wait to continue.',
+        } : status === 'waiting' ? {
+          running: true, pendingQuestion: asked,
+          ...(pendingApproval === undefined ? {} : { pendingApproval, pendingApprovals: pendingApprovals(state, targetId) }),
+          next: 'Use dsh_answer then dsh_wait.',
+        } : status === 'timeout' ? {
           running: true,
           next: `the worker is still running; do not end the turn. Call dsh_wait({targets:["${targetId}"],timeoutMs:${String(MAX_BLOCKING_SECONDS * 1000)}}) and repeat until it is not "running".`,
         } : status === 'cancelled' ? {
@@ -520,11 +605,14 @@ export function createApi(ctx, state, settings) {
         if (signal?.aborted === true) throw new Error('cancelled by the caller')
         const status = {}
         const ids = []
+        const pending = new Map()
         let settled = false
         for (const target of targets) {
           const resolved = resolveWorker(state, target)
           const sessionId = resolved === undefined ? target : resolved.sessionId
           ids.push(sessionId)
+          const pendingHere = pendingApprovals(state, sessionId)
+          for (const approval of pendingHere) pending.set(approval.id, approval)
           let op = state.operations.get(resolved?.record?.operationId)
           if (op && refresh(ctx, state, settings, op)) await saveWorkers(settings, state)
           if (op && !op.endedAt && !op.queued && resolved.record?.status !== 'closed')
@@ -536,6 +624,7 @@ export function createApi(ctx, state, settings) {
           let value
           if (!resolved) value = 'not_found'
           else if (resolved.record?.status === 'closed') value = 'closed'
+          else if (pendingHere.length > 0) value = 'waiting_approval'
           else if (op && !op.endedAt) value = !sessions()?.get?.(sessionId) ? 'offline' :
             ctx.get('agents')?.get?.(sessionId)?.status === 'running' ? 'running' : 'pending'
           else value = outcome(op) ?? resolved.record?.outcome ?? workerStatus(ctx, sessionId, state, settings)
@@ -554,34 +643,42 @@ export function createApi(ctx, state, settings) {
         }
         const waitedMs = Date.now() - started
         const asked = askable(state, ctx, targets)
-        if (settled || asked) {
+        const approvals = [...pending.values()]
+        if (settled || asked !== undefined || approvals.length > 0) {
+          const next = approvals.length > 0
+            ? `Decide each pendingApproval with dsh_decide_approval ("allow-once" or "reject")${asked === undefined ? '' : ', answer pendingQuestion with dsh_answer'}, then call dsh_wait again.`
+            : 'Answer with dsh_answer, then call dsh_wait.'
           return {
             status,
             timedOut: false,
             waitedMs,
             ...(asked === undefined ? {} : { pendingQuestion: asked, next: 'Answer with dsh_answer, then call dsh_wait.' }),
+            ...(approvals.length === 0 ? {} : { pendingApprovals: approvals, pendingApproval: approvals[0], next }),
             ...(reports === undefined ? {} : { report: reports }),
           }
         }
         if (waitedMs >= budget) {
-          const still = targets.filter((target) => status[target] === 'running' || status[target] === 'pending')
+          const still = targets.filter((target) => status[target] === 'running' || status[target] === 'pending' || status[target] === 'waiting_approval')
           return {
             status,
             timedOut: true,
             waitedMs,
             ...(asked === undefined ? {} : { pendingQuestion: asked }),
+            ...(approvals.length === 0 ? {} : { pendingApprovals: approvals, pendingApproval: approvals[0] }),
             ...(still.length === 0
               ? {}
               : {
                   running: true,
                   next:
-                    asked === undefined
+                    approvals.length > 0
+                      ? 'blocked on approval: call dsh_decide_approval for each pendingApproval, then dsh_wait again'
+                      : asked === undefined
                       ? `still running: ${still.join(', ')}; call dsh_wait again with the same targets until none of them are "running"`
                       : `blocked on a question: answer it with dsh_answer, or call dsh_wait again`,
                 }),
           }
         }
-        await nextActivity(ctx, ids, budget - waitedMs, signal)
+        await nextActivity(ctx, ids, budget - waitedMs, signal, state)
       }
     },
 
@@ -676,7 +773,7 @@ export function createApi(ctx, state, settings) {
         const remaining = budgetMs - waitedMs
         if (remaining <= 0) return { ...snapshot, timedOut: true, waitedMs }
         if (signal?.aborted === true) return { ...snapshot, timedOut: true, waitedMs, aborted: true }
-        await nextActivity(ctx, [sessionId], remaining, signal)
+        await nextActivity(ctx, [sessionId], remaining, signal, state)
       }
     },
   }

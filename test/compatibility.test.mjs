@@ -7,10 +7,10 @@ import { PACKAGE_VERSION } from '../dist/src/constants.js'
 // Required fields carry a bang. Keep the baseline independent of TOOLS.
 const contract = {
   dsh_task:
-    'agentPreset budget cwd isolation mode model prompt! reasoningEffort sessionId team timeoutSeconds type workspace',
+    'agentPreset budget cwd isolation mode model permission prompt! reasoningEffort sessionId team timeoutSeconds type workspace',
   dsh_spawn:
-    'agentPreset budget cwd fork_turns from isolation message! mode model reasoningEffort task_name! team type workspace',
-  dsh_followup: 'budget message! mode model reasoningEffort type worker!',
+    'agentPreset budget cwd fork_turns from isolation message! mode model permission reasoningEffort task_name! team type workspace',
+  dsh_followup: 'budget message! mode model permission reasoningEffort type worker!',
   dsh_close: 'worker!',
   dsh_answer: 'answers! worker!',
   dsh_list_workers: 'includeResults limit offset root status',
@@ -24,11 +24,14 @@ const contract = {
   dsh_cancel: 'operationId timeoutMs worker',
   dsh_usage: 'day model root type',
   dsh_worktree: 'action confirm files operationId worker',
-  dsh_batch: 'autoClose budget concurrency cwd goal isolation retries tasks! timeoutMs waitFor workspace',
+  dsh_batch: 'autoClose budget concurrency cwd goal isolation permission retries tasks! timeoutMs waitFor workspace',
   dsh_policy: 'cwd hook',
   dsh_orchestrate:
-    'autoClose budget compactTools concurrency cwd! goal! independentReview isolation maxRevisions planner retries tasks timeoutMs waitFor workspace',
+    'autoClose budget compactTools concurrency cwd! goal! independentReview isolation maxRevisions permission planner retries tasks timeoutMs waitFor workspace',
   dsh_workflow: 'action feedback task timeoutMs waitFor workflowId',
+  dsh_permissions: '',
+  dsh_approvals: 'worker',
+  dsh_decide_approval: 'decision! id! reason',
 }
 const rpc = (method, params) => handleJsonRpc({ jsonrpc: '2.0', id: 1, method, params }, {})
 test('the public bridge tool inputs and supported MCP revisions remain compatible', async () => {
@@ -36,7 +39,7 @@ test('the public bridge tool inputs and supported MCP revisions remain compatibl
     const { result } = await rpc('initialize', { protocolVersion })
     assert.equal(result.protocolVersion, protocolVersion)
     assert.equal(result.serverInfo.version, PACKAGE_VERSION)
-    assert.equal(result.serverInfo.name, 'dsh-subagent-bridge')
+    assert.equal(result.serverInfo.name, 'dsh-codex-subagent')
   }
   const {
     result: { tools },

@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Migrated from dsh-codex-subagent v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
+// Migrated from upstream dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
 window.__ModuleLoader__.load({
   id: 'dsh-codex-subagent',
   factory(require) {

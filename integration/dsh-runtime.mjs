@@ -2,16 +2,14 @@
 // responses and the desktop command transport are simulated.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const rootPath = resolve(process.env.BRIDGE_PACKAGE ?? '.')
-const manifest = JSON.parse(await readFile(join(rootPath, 'package.json'), 'utf8'))
-const sources = manifest.files.find(pattern => pattern.startsWith('src')).split('/')[0]
-const plugin = file => import(pathToFileURL(join(rootPath, file.replace(/^src\//, sources + '/'))))
+const rootPath = resolve(process.env.BRIDGE_PACKAGE ?? 'dist')
+const plugin = file => import(pathToFileURL(join(rootPath, file)))
 const { createApi, createBridgeServer } = await plugin('index.js')
 const { resolveSettings } = await plugin('src/settings.js')
 const { codexHooks } = await plugin('src/codex-hooks.js')

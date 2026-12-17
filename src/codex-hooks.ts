@@ -122,7 +122,9 @@ function owned(handler, folder) {
 
 // Only called by the owner panel. Paths, executable and command templates never come from HTTP.
 export function codexHooks(settings, state, home = process.env.CODEX_HOME || join(homedir(), '.codex')) {
-  const folder = join(home, 'dsh-subagent-bridge')
+  /* Canonical hook folder for this plugin. The marker and bridge-<hash>.mjs
+   * filename stay unchanged so existing hook entries remain recognizable. */
+  const folder = join(home, 'dsh-codex-subagent')
   const file = join(home, 'hooks.json')
   async function manage(action) {
     if (!isAbsolute(home)) throw new Error('CODEX_HOME 必须为绝对路径。')

@@ -87,7 +87,7 @@ test('Codex user configuration merges, backs up, repairs and removes only its ow
   const expected = structuredClone(original)
   expected.hooks.UserPromptSubmit.push({ hooks: [{ type: 'command', command: 'other' }] })
   assert.deepEqual(await h.read(), expected)
-  assert.deepEqual(await readdir(join(h.home, 'dsh-subagent-bridge')), [])
+  assert.deepEqual(await readdir(join(h.home, 'dsh-codex-subagent')), [])
   assert.equal((await h.manage('remove')).installed, false)
 })
 
@@ -111,7 +111,7 @@ test('only same-origin local owner panel actions can install a fixed hook, not M
   const route = dashboardRoute({}, h.api)
   const call = (args, headers = {}) =>
     route.fetch(
-      new Request('http://dsh.internal/api/subagent-bridge', {
+      new Request('http://dsh.internal/api/codex-subagent', {
         method: 'POST',
         headers: { host: 'localhost:3333', origin: 'http://localhost:3333', 'x-bridge-panel': '1', ...headers },
         body: JSON.stringify({ action: 'codexHooks', args }),

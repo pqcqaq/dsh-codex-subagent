@@ -1,6 +1,7 @@
 // @ts-nocheck
 // Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
 import { MAX_WAIT_SECONDS } from './constants.js'
+import { BRIDGE_PERMISSIONS, PERMISSION_HINT } from './permissions.js'
 
 export const TOOLS = [
   {
@@ -239,20 +240,24 @@ const strings = { type: 'array', items: string }
 const target = { worker: string, operationId: string }
 const route = { type: { ...string, description: 'Configured task category. Explicit model takes priority.' }, budget: number }
 const isolation = { type: 'string', enum: ['worktree'] }
+const permission = { type: 'string', enum: BRIDGE_PERMISSIONS, description: PERMISSION_HINT }
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
 for (const tool of TOOLS) {
-  if (['dsh_spawn', 'dsh_task', 'dsh_followup'].includes(tool.name)) Object.assign(tool.inputSchema.properties, route)
+  if (['dsh_spawn', 'dsh_task', 'dsh_followup'].includes(tool.name)) {
+    Object.assign(tool.inputSchema.properties, route)
+    tool.inputSchema.properties.permission = permission
+  }
   if (['dsh_spawn', 'dsh_task'].includes(tool.name)) tool.inputSchema.properties.isolation = isolation
   if (tool.name === 'dsh_list_workers') tool.inputSchema = schema({ root: string, status: string, offset: number, limit: number, includeResults: bool })
 }
 const tasks = { type: 'array', minItems: 1, maxItems: 24, items: schema({
   name: string, type: string, message: string, model: string, reasoningEffort: string, dependsOn: strings,
   files: { ...strings, description: 'Owned project-relative paths, [] for read-only. Required in orchestration.' },
-  acceptance: string, isolation,
+  acceptance: string, isolation, permission,
 }, ['name', 'message']) }
 const batch = { tasks, cwd: string, goal: string, concurrency: number, retries: number, budget: { type: 'number', exclusiveMinimum: 0,
     description: 'Total workflow spending limit, including planning, retries and review. Requires configured prices and serializes execution. The final model call may overrun.' },
-  timeoutMs: number, workspace: bool, isolation, autoClose: bool, waitFor: { enum: ['all', 'any', 'first_success'], type: 'string' } }
+  timeoutMs: number, workspace: bool, isolation, permission, autoClose: bool, waitFor: { enum: ['all', 'any', 'first_success'], type: 'string' } }
 
 function add(name, description, properties, required) {
   TOOLS.push({ name, description, inputSchema: schema(properties, required) })
@@ -274,3 +279,10 @@ add('dsh_workflow', 'List runs or inspect one. Use feedback for verification evi
   workflowId: string, task: string, feedback: string, timeoutMs: number, waitFor: batch.waitFor,
   action: { type: 'string', enum: ['status', 'accept', 'revise', 'resume', 'cancel'] },
 })
+add('dsh_permissions', 'Check which DSH permission presets this Host offers and whether bridge approval routing is active. Read-only; call it before setting permission on a worker.', {})
+add('dsh_approvals', 'List pending tool-approval requests owned by this Bridge and recent decisions. A pending approval blocks the worker turn; resolve each with dsh_decide_approval.', { worker: string })
+add('dsh_decide_approval', 'Resolve one pending Bridge-owned approval. "allow-once" permits only that tool call; "reject" denies it. Repeating a decision is idempotent. Call dsh_wait afterwards to continue the worker.', {
+  id: { type: 'string', description: 'Pending approval id from dsh_approvals or pendingApproval.id.' },
+  decision: { type: 'string', enum: ['allow-once', 'reject'], description: 'allow-once permits exactly this tool call; reject denies it.' },
+  reason: { type: 'string', description: 'Optional short reason recorded in the audit trail.' },
+}, ['id', 'decision'])

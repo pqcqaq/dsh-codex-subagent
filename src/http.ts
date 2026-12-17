@@ -8,6 +8,7 @@ import { MAX_BODY_BYTES, PACKAGE_VERSION, PROTOCOL_VERSIONS } from './constants.
 import { requireTaskName } from './registry.js'
 import { BRIDGE_INSTRUCTIONS, ORCHESTRATOR } from './prompts.js'
 import { TOOLS } from './tools.js'
+import { parsePermission } from './permissions.js'
 import { errorResponse, ok, requireString, text } from './utils.js'
 
 export function createBridgeServer({ api, token, host = '127.0.0.1', port, isReady = () => true }) {
@@ -167,7 +168,7 @@ export async function handleJsonRpc(message, api, options = {}) {
         protocolVersion: version,
         capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
         instructions: BRIDGE_INSTRUCTIONS,
-        serverInfo: { name: 'dsh-subagent-bridge', version: PACKAGE_VERSION },
+        serverInfo: { name: 'dsh-codex-subagent', version: PACKAGE_VERSION },
       })
     }
     case 'ping':
@@ -207,10 +208,17 @@ export async function callTool(id, params, api, signal) {
   try {
     const extended = { dsh_status: 'status', dsh_result: 'result', dsh_logs: 'logs', dsh_cancel: 'cancel',
       dsh_usage: 'usage', dsh_worktree: 'worktree', dsh_batch: 'batch', dsh_policy: 'policy',
-      dsh_orchestrate: 'orchestrate', dsh_workflow: 'workflow' }
+      dsh_orchestrate: 'orchestrate', dsh_workflow: 'workflow', dsh_permissions: 'permissions',
+      dsh_approvals: 'approvals', dsh_decide_approval: 'decideApproval' }
     if (args.isolation !== undefined && args.isolation !== 'worktree') throw new Error('Unsupported isolation')
-    if (Object.hasOwn(extended, toolName)) return ok(id, text(await api[extended[toolName]]({ ...args, signal })))
-    const routing = { type: args.type, budget: args.budget, isolation: args.isolation }
+    if (args.permission !== undefined) {
+      if (typeof args.permission !== 'string' || args.permission.trim() === '') throw new Error('permission must be a non-empty string')
+    }
+    const permission = args.permission === undefined ? undefined : parsePermission(args.permission)
+    if (Object.hasOwn(extended, toolName)) {
+      return ok(id, text(await api[extended[toolName]]({ ...args, ...(permission === undefined ? {} : { permission }), signal })))
+    }
+    const routing = { type: args.type, budget: args.budget, isolation: args.isolation, ...(permission === undefined ? {} : { permission }) }
     switch (toolName) {
       case 'dsh_list_sessions':
         return ok(id, text(await api.listSessions()))

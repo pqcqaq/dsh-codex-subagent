@@ -9,18 +9,19 @@ import { createBridgeServer, loadOrCreateToken, writeEndpointFile } from './src/
 import { loadWorkers } from './src/registry.js'
 import { resolveSettings } from './src/settings.js'
 
-export const name = 'subagent-bridge'
+export const name = 'codex-subagent'
 
 export function apply(ctx, config = {}) {
   const settings = resolveSettings(config)
   if (settings.enabled !== true) return
 
   const state = { dispatched: new Set(), openQuestions: new Map(), questionAnswerers: new Map(), reserved: new Map() }
-  const api = createApi(ctx, state, settings)
+  const api = createApi(ctx, state, settings, { deferApprovals: true })
   ctx.effect(() => {
     let bridge, release, online = false
     const cleanup = async () => {
       online = false
+      state.approvalCleanup?.()
       await bridge?.close()
       await state.saving
       await release?.()
@@ -44,12 +45,15 @@ export function apply(ctx, config = {}) {
       if (settings.dashboard) ctx.inject(['connection'], host => {
         host.effect(() => host.connection.fetch.register(dashboardRoute(ctx, api, ready)))
       })
+      /* Register the approval waterfall last and only on a healthy start, so
+       * failed binds leave no listeners and panel registration order is stable. */
+      state.installApprovalRouting?.()
       online = true
-      ctx.logger?.info?.(`subagent-bridge: MCP endpoint on http://127.0.0.1:${bridge.port}/mcp`)
+      ctx.logger?.info?.(`dsh-codex-subagent: MCP endpoint on http://127.0.0.1:${bridge.port}/mcp`)
     })().catch(async error => {
       state.disposed = true
       await cleanup()
-      ctx.logger?.warn?.(`subagent-bridge: could not start on port ${settings.port}: ${error.message}`)
+      ctx.logger?.warn?.(`dsh-codex-subagent: could not start on port ${settings.port}: ${error.message}`)
     })
     return async () => {
       state.disposed = true
@@ -60,7 +64,7 @@ export function apply(ctx, config = {}) {
       await ready
       await cleanup()
     }
-  }, 'subagent-bridge: mcp endpoint')
+  }, 'dsh-codex-subagent: mcp endpoint')
 }
 
 export { createApi } from './src/api.js'

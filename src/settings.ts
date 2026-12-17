@@ -16,7 +16,7 @@ export const DEFAULTS = {
   taskBudget: null,
   worktreeRoot: join(homedir(), '.codex', 'worktrees'),
   port: 47821,
-  endpointFile: join(homedir(), '.dsh', 'bridge', 'endpoint.json'),
+  endpointFile: join(homedir(), '.dsh', 'codex-subagent', 'endpoint.json'),
   maxResultChars: MAX_RESULT_CHARS,
   readWaitSeconds: 45,
   assumeDefaults: true,
@@ -28,7 +28,9 @@ export const DEFAULTS = {
   maxHops: 1,
   dispatchPerMinute: 10,
   dispatchWindowMs: 60000,
-  workersFile: join(homedir(), '.dsh', 'bridge', 'workers.json'),
+  workersFile: join(homedir(), '.dsh', 'codex-subagent', 'workers.json'),
+  approvals: true,
+  approvalTimeoutSeconds: 600,
 }
 
 /** Validate bridge configuration and apply defaults. */
@@ -71,6 +73,14 @@ export function resolveSettings(config) {
       continue
     }
     if (key === 'workersFile' && typeof value === 'string' && value !== '') merged.workersFile = expandHome(value)
+    if (key === 'approvals') {
+      merged.approvals = value === true || value === 'true'
+      continue
+    }
+    if (key === 'approvalTimeoutSeconds') {
+      const seconds = Number(value)
+      if (Number.isFinite(seconds) && seconds > 0) merged.approvalTimeoutSeconds = Math.min(86400, Math.max(1, seconds))
+    }
     if (key === 'maxHops') {
       const hops = Number(value)
       if (Number.isInteger(hops) && hops >= 0) merged.maxHops = hops

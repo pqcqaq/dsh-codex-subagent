@@ -8,6 +8,8 @@ import { saveWorkers } from './registry.js'
 import { checkBudget, fallbackFor, preferences, validatePreferences } from './routing.js'
 import { assignment, ORCHESTRATOR, PLANNER, replanPrompt, reviewPrompt } from './prompts.js'
 import { requireString, sleep } from './utils.js'
+import { parsePermission } from './permissions.js'
+import { cancelApprovalsForSession } from './approvals.js'
 
 const active = new Set(['running', 'dispatching', 'uncertain'])
 const jobs = (flow) => [...flow.tasks, flow.control].filter(Boolean)
@@ -57,6 +59,7 @@ function tasksFor(tasks, orchestrated, generated = false) {
       status: 'queued',
       attempts: 0,
       ...(generated ? {} : { model: t.model, reasoningEffort: t.reasoningEffort, isolation: t.isolation }),
+      ...(generated || t.permission === undefined ? {} : { permission: parsePermission(t.permission, 'permission') }),
     }
   })
   const ready = new Set()
@@ -128,6 +131,7 @@ function preview(text, operationId, limited) {
 
 function summary(flow) {
   const { id: workflowId, status, goal, error, tasks, stage, review, revisions, control, cwd } = flow
+  const pendingApprovals = jobs(flow).flatMap((job) => (job.pendingApproval ? [job.pendingApproval] : []))
   return {
     workflowId,
     status,
@@ -135,6 +139,8 @@ function summary(flow) {
     goal,
     cwd,
     error,
+    ...(flow.permission === undefined ? {} : { permission: flow.permission }),
+    ...(pendingApprovals.length ? { pendingApprovals } : {}),
     review,
     revisions,
     reviews: flow.reviews ?? [],
@@ -157,6 +163,7 @@ function summary(flow) {
       history: control.history,
       operationId: control.operationId,
       pendingQuestion: control.pendingQuestion,
+      pendingApproval: control.pendingApproval,
       status: control.status,
       error: control.error,
     },
@@ -171,6 +178,8 @@ function summary(flow) {
         error,
         worktree,
         pendingQuestion,
+        pendingApproval,
+        permission,
         attempts,
         modelUsed,
         skippedModels,
@@ -198,6 +207,8 @@ function summary(flow) {
         error,
         worktree,
         pendingQuestion,
+        pendingApproval,
+        permission,
         attempts,
         model: modelUsed,
         checks,
@@ -206,7 +217,9 @@ function summary(flow) {
         history,
       }),
     ),
-    ...(status === 'awaiting_review'
+    ...(pendingApprovals.length
+      ? { next: 'Approval is pending for this workflow. Call dsh_approvals, resolve each request with dsh_decide_approval, then call dsh_workflow status or dsh_wait again.' }
+      : status === 'awaiting_review'
       ? {
           next: 'Check the actual files and observed checks. Model summaries are unverified. For truncated reports use dsh_result with operationId. Accept with evidence or revise.',
         }
@@ -263,7 +276,8 @@ export function workflows(api, state, settings) {
     }
     try {
       const route = { model: job.model, reasoningEffort: job.reasoningEffort, type: job.type, ...options }
-      const input = { ...route, message: prompt, workflowId: flow.id }
+      const permission = job.permission ?? flow.permission
+      const input = { ...route, message: prompt, workflowId: flow.id, ...(permission === undefined ? {} : { permission }) }
       // Keep the original session and selected model on revision unless explicitly escalated.
       const result = retry
         ? await api.followup({
@@ -312,10 +326,12 @@ export function workflows(api, state, settings) {
     const result = await api.result({ operationId: job.operationId })
     if (job.operationId !== result.operationId || !['running', 'uncertain'].includes(job.status)) return
     job.pendingQuestion = result.pendingQuestion
+    job.pendingApproval = result.pendingApproval
     if (!result.endedAt) {
       if (['unknown', 'offline'].includes(result.status)) job.status = 'uncertain'
       return
     }
+    delete job.pendingApproval
     const op = state.operations.get(job.operationId)
     const retry = fallbackFor(op)
     ;(job.history ??= []).push({
@@ -658,6 +674,7 @@ export function workflows(api, state, settings) {
     const until = Date.now() + Math.min(240000, timeoutMs)
     while (!signal?.aborted && flow.status === 'running' && Date.now() < until) {
       if (flow.control?.pendingQuestion || flow.tasks.some((t) => t.pendingQuestion)) break
+      if (flow.control?.pendingApproval || flow.tasks.some((t) => t.pendingApproval)) break
       if (waitFor === 'any' && flow.tasks.some((t) => final.has(t.status) || t.status === 'blocked')) break
       if (waitFor === 'first_success' && flow.tasks.some((t) => t.status === 'completed')) break
       await sleep(100)
@@ -675,6 +692,7 @@ export function workflows(api, state, settings) {
     if (args.isolation && args.isolation !== 'worktree') throw new Error('Unsupported isolation')
     if (args.waitFor && !['all', 'any', 'first_success'].includes(args.waitFor))
       throw new Error('Unsupported wait mode')
+    const permission = args.permission === undefined ? undefined : parsePermission(args.permission, 'permission')
     if (orchestrated) {
       if (profile.mode === 'off') throw new Error('Orchestration is disabled for this project')
       requireString(goal, 'goal')
@@ -703,6 +721,7 @@ export function workflows(api, state, settings) {
       budget: args.budget,
       spent: 0,
       currency: settings.currency ?? 'USD',
+      ...(permission === undefined ? {} : { permission }),
       reviews: [],
       autoClose: args.autoClose !== false,
       isolation: args.isolation,
@@ -813,6 +832,8 @@ export function workflows(api, state, settings) {
           }
           if (!active.has(job.status)) continue
           try {
+            const sessionId = state.workers.get(job.worker)?.sessionId ?? state.operations.get(job.operationId)?.sessionId
+            if (sessionId) cancelApprovalsForSession(state, sessionId, 'workflow cancelled')
             await api.cancel({ operationId: job.operationId, timeoutMs: args.timeoutMs })
             await collect(flow, job)
           } catch (error) {

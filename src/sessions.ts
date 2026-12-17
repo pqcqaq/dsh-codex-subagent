@@ -3,6 +3,7 @@
 import { mkdir, realpath } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { ok, text } from './utils.js'
+import { addApprovalListener, pendingApprovalFor } from './approvals.js'
 
 // DSH records host-generated reminders as user messages. Never infer the
 // source from text or exempt an unknown source or a request with an ID.
@@ -31,19 +32,26 @@ export function lastTurn(ctx, sessionId) {
  * @returns the `turn/end` payload, or undefined on timeout.
  */
 
-export function waitForTurnEnd(ctx, sessionId, afterTurn, timeoutMs, signal) {
+export function waitForTurnEnd(ctx, sessionId, afterTurn, timeoutMs, signal, state) {
   return new Promise((resolve) => {
     let settled = false
     let timer
     let off = () => {}
+    let offApproval = () => {}
     const abort = () => finish(undefined)
     const finish = (value) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       off()
+      offApproval()
       signal?.removeEventListener('abort', abort)
       resolve(value)
+    }
+    if (state !== undefined) {
+      offApproval = addApprovalListener(state, () => {
+        if (pendingApprovalFor(state, sessionId)) finish({ approval: true })
+      })
     }
     off = ctx.on('session/event', (session, event) => {
       if (session?.id !== sessionId) return
@@ -187,7 +195,7 @@ export async function archiveUnused(ctx, sessionId) {
     if (session.snapshotEvents().some(e => ['user/message', 'assistant/message', 'turn/start', 'tool/call'].includes(e.type))) return
     await registry.archiveSession(sessionId)
   } catch {
-    ctx.logger?.warn?.('subagent-bridge: could not archive unused worker ' + sessionId)
+    ctx.logger?.warn?.('dsh-codex-subagent: could not archive unused worker ' + sessionId)
   }
 }
 
