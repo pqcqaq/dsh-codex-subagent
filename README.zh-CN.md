@@ -256,7 +256,9 @@ dsh_followup({ worker: "api", message: "处理评审中关于错误码的意见�
 
 省略 `permission` 表示沿用 DSH 默认档位，不会改动用户的默认设置。单项的值优先于整批或整次编排的默认值。档位在 worker 第一次提示词之前生效；之后的调用不传该参数时保持 worker 当前档位，再次传入才会切换。档位不可用或切换失败时派发会返回明确错误，绝不静默回退。可先调用只读的 `dsh_permissions` 查看当前宿主提供的档位和审批路由状态。
 
-**审批路由。** 默认 `approvals: true`：DSH 对桥管理的 worker 发起 `approval/request` 时，桥接管该请求并暂停这一轮。`dsh_wait`、`dsh_task`、`dsh_status`、`dsh_batch`、`dsh_workflow` 随后报告 `status: "waiting_approval"`，并给出 `pendingApproval`（`id`、`worker`、`taskName`、`sessionId`、`toolName`、`reason`、`requestedAt`、`expiresAt`）和 `next` 提示。请在同一轮内处理：
+**审批路由。** 默认 `approvals: true`：DSH 对桥管理的 worker 发起 `approval/request` 时，桥接管该请求并暂停这一轮。`dsh_wait`、`dsh_task`、`dsh_status`、`dsh_batch`、`dsh_workflow` 随后报告 `status: "waiting_approval"`，并给出 `pendingApproval`（`id`、`worker`、`taskName`、`sessionId`、`toolName`、`reason`、`requestedAt`、`expiresAt`）和 `next` 提示。
+
+审批载荷对 MCP 调用方是自包含的：`pendingApproval.toolArguments` 给出这一次待批工具调用的真实参数（已解码），`toolDescription` 与 `toolParameters` 在 DSH 当前请求头提供时给出工具说明和 JSON 参数 schema。桥从 DSH 实时会话日志中的原生 `tool/call` 事件以及 PTC 工具的内部派发事件里恢复这些信息。如果找不到对应调用或参数，`pendingApproval.toolInputUnavailable` 会说明原因且不返回 `toolArguments`——桥绝不伪造空参数。`dsh_approvals` 的待决与最近条目也包含相同字段。请在同一轮内处理：
 
 ```js
 dsh_approvals({ worker: "api" })

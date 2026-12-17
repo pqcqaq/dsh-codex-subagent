@@ -237,6 +237,7 @@ test('only live bridge-owned sessions claim approval; allow-once reaches the cal
   assert.equal(pending[0].callId, 'call-1')
   assert.equal(pending[0].reason, 'run the test suite')
   assert.equal(pending[0].displayReason, 'Run tests')
+  assert.match(pending[0].toolInputUnavailable, /no logged tool call matches callId call-1/)
   assert.match(pending[0].id, /^apr_/)
 
   // Long-poll wake-up while status is waiting for an approval.
@@ -259,6 +260,106 @@ test('only live bridge-owned sessions claim approval; allow-once reaches the cal
   assert.equal(after.recent[0].outcome, 'allowed-once')
   assert.equal(after.recent[0].decision, 'allow-once')
   assert.match(h.logs.join('\n'), /approval apr_[^ ]+ requested by session-1 \(bash\)/)
+})
+
+test('pending approvals carry the exact native tool arguments and schema for the Codex reviewer', async (t) => {
+  const command = 'Get-ChildItem -Force | Select-Object Name,Length'
+  const description = 'Run a PowerShell command in the worker workspace.'
+  const parameters = {
+    type: 'object',
+    properties: {
+      command: { type: 'string', description: 'PowerShell command to execute' },
+      description: { type: 'string', description: 'Short explanation shown to the user' },
+    },
+    required: ['command'],
+  }
+  const h = await host(t, {
+    promptImpl: async ({ sessionId, emit, h }) => {
+      const session = h.sessions.get(sessionId)
+      session.events.push({
+        seq: 1,
+        type: 'tool/call',
+        data: {
+          callId: 'call-pwsh-1',
+          name: 'pwsh',
+          arguments: JSON.stringify({ command, description: 'List repository files' }),
+        },
+      })
+      session.requestHeader = () => ({ tools: [{ name: 'pwsh', description, parameters }] })
+      h.emitResult = await emit({
+        agent: { id: sessionId, session: { id: sessionId } },
+        toolName: 'pwsh',
+        callId: 'call-pwsh-1',
+        reason: 'Auto review denied tool "pwsh": missing explicit authorization',
+      })
+      return { accepted: true }
+    },
+  })
+  const spawning = h.api.spawn({ taskName: 'host-task', message: 'list files', forkTurns: 'none' })
+  await until(() => h.state.pendingApprovals.size === 1)
+  const [pending] = (await h.api.approvals({})).pending
+  assert.deepEqual(pending.toolArguments, { command, description: 'List repository files' })
+  assert.equal(pending.toolDescription, description)
+  assert.deepEqual(pending.toolParameters, parameters)
+  assert.equal(pending.toolInputUnavailable, undefined)
+
+  const waiting = await h.api.wait({ targets: ['host-task'], timeoutMs: 1000 })
+  assert.equal(waiting.status['host-task'], 'waiting_approval')
+  assert.deepEqual(waiting.pendingApproval?.toolArguments, pending.toolArguments)
+  assert.equal(waiting.pendingApproval?.toolDescription, description)
+
+  await h.api.decideApproval({ id: pending.id, decision: 'reject', reason: 'command is not verifiable' })
+  await spawning
+  const recent = (await h.api.approvals({ worker: 'host-task' })).recent[0]
+  assert.deepEqual(recent.toolArguments, pending.toolArguments)
+  assert.equal(recent.toolDescription, description)
+  assert.deepEqual(recent.toolParameters, parameters)
+})
+
+test('pending approvals carry PTC-inner arguments and never invent input when the call cannot be found', async (t) => {
+  const args = { command: 'Remove-Item -Recurse .\\build', description: 'Remove generated build output' }
+  const h = await host(t, {
+    promptImpl: async ({ sessionId, emit, h }) => {
+      h.sessions.get(sessionId).events.push({
+        seq: 1,
+        type: 'tool/ptc-dispatch-start',
+        data: { subCallId: 'sub-pwsh-9', parentCallId: 'run-code-1', name: 'pwsh', arguments: args },
+      })
+      h.emitResult = await emit({
+        agent: { id: sessionId, session: { id: sessionId } },
+        toolName: 'pwsh',
+        callId: 'sub-pwsh-9',
+        reason: 'needs approval',
+      })
+      return { accepted: true }
+    },
+  })
+  const spawning = h.api.spawn({ taskName: 'ptc-task', message: 'clean build', forkTurns: 'none' })
+  await until(() => h.state.pendingApprovals.size === 1)
+  const [pending] = (await h.api.approvals({ worker: 'ptc-task' })).pending
+  assert.deepEqual(pending.toolArguments, args)
+  assert.equal(pending.toolInputUnavailable, undefined)
+  await h.api.decideApproval({ id: pending.id, decision: 'allow-once' })
+  await spawning
+
+  const unknown = await host(t, {
+    promptImpl: async ({ sessionId, emit, h }) => {
+      h.emitResult = await emit({
+        agent: { id: sessionId, session: { id: sessionId } },
+        toolName: 'pwsh',
+        callId: 'missing-call',
+        reason: 'needs approval',
+      })
+      return { accepted: true }
+    },
+  })
+  const second = unknown.api.spawn({ taskName: 'unknown-task', message: 'x', forkTurns: 'none' })
+  await until(() => unknown.state.pendingApprovals.size === 1)
+  const [unresolved] = (await unknown.api.approvals({})).pending
+  assert.equal(unresolved.toolArguments, undefined)
+  assert.match(unresolved.toolInputUnavailable, /no logged tool call matches callId missing-call/)
+  await unknown.api.decideApproval({ id: unresolved.id, decision: 'reject' })
+  await second
 })
 
 test('rejected decisions resolve cancelled/rejected requests once and are idempotent', async (t) => {

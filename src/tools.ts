@@ -318,7 +318,7 @@ add('dsh_workflow', 'List runs or inspect one. Use feedback for verification evi
   action: { type: 'string', enum: ['status', 'accept', 'revise', 'resume', 'cancel'] },
 })
 add('dsh_permissions', 'Check which DSH permission presets this Host offers and whether bridge approval routing is active. Read-only; call it before setting permission on a worker.', {})
-add('dsh_approvals', 'List pending tool-approval requests owned by this Bridge and recent decisions. A pending approval blocks the worker turn; resolve each with dsh_decide_approval.', { worker: string })
+add('dsh_approvals', 'List pending tool-approval requests owned by this Bridge and recent decisions. A pending approval blocks the worker turn. Inspect its toolArguments plus toolDescription/toolParameters when present before deciding; if resolution failed, toolInputUnavailable explains why. Resolve each with dsh_decide_approval.', { worker: string })
 add('dsh_decide_approval', 'Resolve one pending Bridge-owned approval. "allow-once" permits only that tool call; "reject" denies it. Repeating a decision is idempotent. Call dsh_wait afterwards to continue the worker.', {
   id: { type: 'string', description: 'Pending approval id from dsh_approvals or pendingApproval.id.' },
   decision: { type: 'string', enum: ['allow-once', 'reject'], description: 'allow-once permits exactly this tool call; reject denies it.' },

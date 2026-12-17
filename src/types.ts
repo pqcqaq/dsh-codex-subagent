@@ -300,6 +300,14 @@ export interface PendingApproval {
   sessionId: string
   toolName: string
   callId?: string
+  /** Decoded arguments of this exact tool call, resolved from the DSH session log. */
+  toolArguments?: TrackingValue
+  /** The tool description sent to the DSH model, when its request header provides it. */
+  toolDescription?: string
+  /** The tool's JSON parameter schema, resolved from the same request header. */
+  toolParameters?: TrackingValue
+  /** Why the bridge could not attach the pending call's input. Never an implicit allow. */
+  toolInputUnavailable?: string
   reason?: string
   displayReason?: string
   requestedAt: number
@@ -313,6 +321,10 @@ export interface ApprovalAuditEntry {
   taskName?: string
   toolName: string
   callId?: string
+  toolArguments?: TrackingValue
+  toolDescription?: string
+  toolParameters?: TrackingValue
+  toolInputUnavailable?: string
   reason?: string
   displayReason?: string
   requestedAt: number
@@ -980,6 +992,9 @@ export interface TrackingTurnReason {
 export interface TrackingEventData {
   name?: string
   callId?: string
+  subCallId?: string
+  parentCallId?: string
+  rootCallId?: string
   arguments?: TrackingValue
   run_in_background?: TrackingValue
   message?: {

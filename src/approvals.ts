@@ -17,6 +17,8 @@ import type {
   BridgeState,
   HostLogger,
   PendingApproval,
+  TrackingEvent,
+  TrackingValue,
 } from './types.js'
 
 /** Booking state read or written while routing approvals. */
@@ -70,6 +72,19 @@ export type ApprovalNext = () => Promise<string>
 /** Approval waterfall listener installed by the bridge. */
 export type ApprovalRequestListener = (request: ApprovalRequest, next: ApprovalNext) => Promise<string>
 
+/** Read-only view of one tool definition in the session's latest request header. */
+interface ApprovalToolSchema {
+  name?: string
+  description?: string
+  parameters?: TrackingValue
+}
+
+/** The part of the live DSH session needed to recover one pending tool call. */
+interface ApprovalSession {
+  snapshotEvents?(): readonly TrackingEvent[]
+  requestHeader?(): { tools?: readonly ApprovalToolSchema[] } | undefined
+}
+
 /** Narrow host-context surface used by approval routing. */
 export interface ApprovalHostContext {
   on?(
@@ -79,6 +94,7 @@ export interface ApprovalHostContext {
   ): (() => void) | undefined
   effect?(callback: () => (() => void) | void, label?: string): void
   logger?: HostLogger
+  get?(name: 'sessions'): { get?(sessionId: string): ApprovalSession | null | undefined } | undefined
 }
 
 const MAX_TEXT = 2000
@@ -93,6 +109,86 @@ function text(value: string | null | undefined): string | undefined {
 
 function errorMessage(error: Error | string): string {
   return typeof error === 'string' ? error : error.message
+}
+
+interface ApprovalToolInput {
+  toolArguments?: TrackingValue
+  toolDescription?: string
+  toolParameters?: TrackingValue
+  toolInputUnavailable?: string
+}
+
+/** Decode the raw argument string DSH logs on a native tool/call, preserving non-JSON text. */
+function decodeToolArguments(raw: TrackingValue | undefined): TrackingValue {
+  if (typeof raw !== 'string') return raw ?? {}
+  if (raw === '') return {}
+  try {
+    const parsed: TrackingValue = JSON.parse(raw)
+    return parsed
+  } catch {
+    return raw
+  }
+}
+
+/**
+ * Recover the exact pending tool input that DSH already recorded in the live
+ * session. `approval/request` deliberately carries only a callId (the native
+ * UI reads the tool call already shown in its timeline); a remote MCP caller
+ * has no timeline, so the bridge must attach the call's arguments and schema
+ * itself. Both native calls and PTC-inner dispatches are covered.
+ */
+export function describeApprovalToolInput(
+  ctx: Pick<ApprovalHostContext, 'get'>,
+  sessionId: string,
+  callId: string | undefined,
+  requestedToolName: string,
+): ApprovalToolInput {
+  if (typeof callId !== 'string' || callId === '') {
+    return { toolInputUnavailable: 'the approval request has no callId' }
+  }
+  let sessions: ReturnType<NonNullable<ApprovalHostContext['get']>>
+  try {
+    sessions = ctx.get?.('sessions')
+  } catch (error) {
+    return { toolInputUnavailable: `the DSH session service could not be read: ${errorMessage(error instanceof Error ? error : String(error))}` }
+  }
+  if (sessions === undefined) return { toolInputUnavailable: 'the DSH session service is unavailable' }
+  let session: ApprovalSession | null | undefined
+  try {
+    session = sessions.get?.(sessionId)
+  } catch (error) {
+    return { toolInputUnavailable: `the DSH session could not be read: ${errorMessage(error instanceof Error ? error : String(error))}` }
+  }
+  if (session === undefined || session === null) return { toolInputUnavailable: 'the DSH session is not live' }
+  let events: readonly TrackingEvent[]
+  try {
+    events = session.snapshotEvents?.() ?? []
+  } catch (error) {
+    return { toolInputUnavailable: `the DSH session log could not be read: ${errorMessage(error instanceof Error ? error : String(error))}` }
+  }
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+    const data = event?.data
+    if (data === undefined || data === null) continue
+    const isNative = event.type === 'tool/call' && data.callId === callId
+    const isPtc = event.type === 'tool/ptc-dispatch-start' && data.subCallId === callId
+    if (!isNative && !isPtc) continue
+    const loggedName = typeof data.name === 'string' ? data.name : undefined
+    if (loggedName !== undefined && loggedName !== requestedToolName) {
+      return { toolInputUnavailable: `the logged tool call is ${loggedName}, not ${requestedToolName}` }
+    }
+    const name = loggedName ?? requestedToolName
+    const toolInput: ApprovalToolInput = { toolArguments: decodeToolArguments(data.arguments) }
+    try {
+      const schema = session.requestHeader?.()?.tools?.find(tool => tool.name === name)
+      if (schema !== undefined && typeof schema.description === 'string' && schema.description !== '') {
+        toolInput.toolDescription = schema.description
+      }
+      if (schema?.parameters !== undefined) toolInput.toolParameters = schema.parameters
+    } catch { /* arguments remain useful even if the optional request header is unavailable */ }
+    return toolInput
+  }
+  return { toolInputUnavailable: `no logged tool call matches callId ${callId}` }
 }
 
 function isApprovalDecision(value: string | undefined): value is ApprovalDecision {
@@ -130,6 +226,10 @@ export function publicApproval(waiter: ApprovalAuditEntry): PendingApproval {
     sessionId: waiter.sessionId,
     toolName: waiter.toolName,
     ...(waiter.callId === undefined ? {} : { callId: waiter.callId }),
+    ...(waiter.toolArguments === undefined ? {} : { toolArguments: waiter.toolArguments }),
+    ...(waiter.toolDescription === undefined ? {} : { toolDescription: waiter.toolDescription }),
+    ...(waiter.toolParameters === undefined ? {} : { toolParameters: waiter.toolParameters }),
+    ...(waiter.toolInputUnavailable === undefined ? {} : { toolInputUnavailable: waiter.toolInputUnavailable }),
     ...(waiter.reason === undefined ? {} : { reason: waiter.reason }),
     ...(waiter.displayReason === undefined ? {} : { displayReason: waiter.displayReason }),
     requestedAt: waiter.requestedAt,
@@ -162,6 +262,10 @@ function auditView(entry: ApprovalAuditEntry): ApprovalAuditView {
     sessionId: entry.sessionId,
     toolName: entry.toolName,
     ...(entry.callId === undefined ? {} : { callId: entry.callId }),
+    ...(entry.toolArguments === undefined ? {} : { toolArguments: entry.toolArguments }),
+    ...(entry.toolDescription === undefined ? {} : { toolDescription: entry.toolDescription }),
+    ...(entry.toolParameters === undefined ? {} : { toolParameters: entry.toolParameters }),
+    ...(entry.toolInputUnavailable === undefined ? {} : { toolInputUnavailable: entry.toolInputUnavailable }),
     ...(entry.reason === undefined ? {} : { reason: entry.reason }),
     ...(entry.displayReason === undefined ? {} : { displayReason: entry.displayReason }),
     requestedAt: entry.requestedAt,
@@ -222,6 +326,10 @@ export async function decideApproval(
         taskName: waiter.taskName ?? waiter.sessionId,
         sessionId: waiter.sessionId,
         toolName: waiter.toolName,
+        ...(waiter.toolArguments === undefined ? {} : { toolArguments: waiter.toolArguments }),
+        ...(waiter.toolDescription === undefined ? {} : { toolDescription: waiter.toolDescription }),
+        ...(waiter.toolParameters === undefined ? {} : { toolParameters: waiter.toolParameters }),
+        ...(waiter.toolInputUnavailable === undefined ? {} : { toolInputUnavailable: waiter.toolInputUnavailable }),
         outcome,
         requestedAt: waiter.requestedAt,
         expiresAt: waiter.expiresAt,
@@ -286,12 +394,15 @@ export function installApprovals(
       const requestedAt = Date.now()
       const reason = text(request?.reason)
       const displayReason = text(request?.displayReason)
+      const toolName = String(request?.toolName ?? 'tool')
+      const toolInput = describeApprovalToolInput(ctx, sessionId, request?.callId, toolName)
       const entry: ApprovalAuditEntry = {
         id,
         sessionId,
         taskName: workerName(state, sessionId),
-        toolName: String(request?.toolName ?? 'tool'),
+        toolName,
         ...(typeof request?.callId === 'string' && request.callId !== '' ? { callId: request.callId } : {}),
+        ...toolInput,
         ...(reason === undefined ? {} : { reason }),
         ...(displayReason === undefined ? {} : { displayReason }),
         requestedAt,
