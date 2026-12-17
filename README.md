@@ -2,10 +2,13 @@
 
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![dsh](https://img.shields.io/badge/DSH-%5E0.2.1--0%20%7C%7C%20%5E0.3.0--rc.1-2f6fed)](https://github.com/deepseek-ai/deepseek-harness)
+[![npm](https://img.shields.io/npm/v/@pqcqcqc/dsh-codex-subagent)](https://www.npmjs.com/package/@pqcqcqc/dsh-codex-subagent)
 
 A DeepSeek Harness subagent bridge for Codex, developed independently from `dsh-subagent-bridge`.
 
 **[English](README.md) · [中文](README.zh-CN.md)**
+
+**Install:** [quick start from npm](INSTALL.md) · [中文安装教程](INSTALL.zh-CN.md)
 
 ![dsh-codex-subagent architecture: Codex delegates work over loopback MCP to a DSH plugin, which runs parallel workers inside DeepSeek Harness](docs/assets/architecture-en.svg)
 
@@ -41,7 +44,18 @@ A local MCP server hosted by a DSH plugin. Codex (or Claude Code) hands a self-c
 
 ## Install
 
-### Option A — CLI installer (recommended)
+### Install from npm (recommended)
+
+The published package is self-contained: no clone or local build is required.
+
+```bash
+npm install -g @pqcqcqc/dsh-codex-subagent
+dsh-codex-subagent install
+```
+
+Restart DSH Desktop and Codex after `install`, trust the hooks when Codex asks, then run `dsh-codex-subagent doctor`. See the **[installation guide](INSTALL.md)** for prerequisites, `npx` usage, updates, uninstall, and troubleshooting.
+
+### Option A — CLI installer from a source checkout
 
 The installer does the DSH plugin registration, the MCP registration, the hook installation and the health checks that used to be manual steps. Build from a checkout, then run `install`:
 

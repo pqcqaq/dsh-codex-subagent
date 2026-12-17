@@ -2,10 +2,13 @@
 
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![dsh](https://img.shields.io/badge/DSH-%5E0.2.1--0%20%7C%7C%20%5E0.3.0--rc.1-2f6fed)](https://github.com/deepseek-ai/deepseek-harness)
+[![npm](https://img.shields.io/npm/v/@pqcqcqc/dsh-codex-subagent)](https://www.npmjs.com/package/@pqcqcqc/dsh-codex-subagent)
 
 一个为 Codex 打造的 DeepSeek Harness 子智能体桥，基于 `dsh-subagent-bridge` 独立二次开发。
 
 **[English](README.md) · [中文](README.zh-CN.md)**
+
+**安装：** [npm 快速安装](INSTALL.zh-CN.md) · [English installation guide](INSTALL.md)
 
 ![dsh-codex-subagent 架构：Codex 经本机回环 MCP 把工作交给 DSH 插件，再由插件调度多个并行的 DSH worker](docs/assets/architecture-zh.svg)
 
@@ -41,7 +44,18 @@
 
 ## 安装
 
-### 方式一 — CLI 安装器（推荐）
+### 从 npm 安装（推荐）
+
+发布到 npm 的包是自包含的，不需要克隆仓库或本地构建：
+
+```bash
+npm install -g @pqcqcqc/dsh-codex-subagent
+dsh-codex-subagent install
+```
+
+`install` 完成后重启 DSH Desktop 与 Codex，在 Codex 询问时信任 Hook，再运行 `dsh-codex-subagent doctor`。前置要求、`npx` 免全局安装用法、更新、卸载和故障排查见 **[中文安装教程](INSTALL.zh-CN.md)**。
+
+### 方式一 — 从源码检出运行 CLI 安装器
 
 安装器完成原本的手动步骤：DSH 插件注册、MCP 注册、Hook 安装和健康检查。在检出目录构建后执行 `install`：
 

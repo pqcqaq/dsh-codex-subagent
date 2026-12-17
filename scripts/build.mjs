@@ -30,13 +30,16 @@ await writeFile(clientPath, clientBundle)
 for (const dir of ['panel', 'locale']) {
   await cp(join(root, dir), join(dist, dir), { recursive: true })
 }
-for (const name of ['cordis.patch.yml', 'icon.svg', 'README.md', 'README.zh-CN.md', 'ORCHESTRATION.md', 'LICENSE', 'package.json']) {
+for (const name of ['cordis.patch.yml', 'icon.svg', 'README.md', 'README.zh-CN.md', 'INSTALL.md', 'INSTALL.zh-CN.md', 'ORCHESTRATION.md', 'LICENSE', 'package.json']) {
   await cp(join(root, name), join(dist, name))
 }
 // `dist/` is also a self-contained DSH bundle copied straight into a profile's
-// node_modules. Rewrite its entry points to be relative to that installed root;
-// the repository's root package.json keeps the ./dist/... paths used by npm.
+// node_modules. Keep its runtime identity (the unscoped plugin/package name)
+// separate from the scoped npm distribution name, and rewrite its entry points
+// to be relative to that installed root; the repository's root package.json
+// keeps the ./dist/... paths used by npm.
 const payload = JSON.parse(await readFile(join(dist, 'package.json'), 'utf8'))
+payload.name = 'dsh-codex-subagent'
 const local = value => typeof value === 'string' ? value.replace(/^\.\/dist\//, './') : value
 payload.main = local(payload.main)
 payload.types = local(payload.types)

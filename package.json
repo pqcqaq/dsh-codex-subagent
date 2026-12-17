@@ -1,5 +1,5 @@
 {
-  "name": "dsh-codex-subagent",
+  "name": "@pqcqcqc/dsh-codex-subagent",
   "version": "2.0.0",
   "type": "module",
   "description": "TypeScript DeepSeek Harness subagent bridge for Codex: MCP server, CLI, worktrees, workflows, permissions and Codex-routed approvals.",
@@ -19,6 +19,10 @@
     "dsh-codex-subagent contributors"
   ],
   "license": "MIT",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
   "homepage": "https://github.com/pqcqaq/dsh-codex-subagent#readme",
   "repository": {
     "type": "git",
@@ -48,6 +52,8 @@
     "skills/*/SKILL.md",
     "README.md",
     "README.zh-CN.md",
+    "INSTALL.md",
+    "INSTALL.zh-CN.md",
     "ORCHESTRATION.md",
     "docs/assets/*.svg",
     "LICENSE"

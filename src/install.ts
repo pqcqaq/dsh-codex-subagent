@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 export const PACKAGE_NAME = 'dsh-codex-subagent'
+/** The published npm distribution is scoped; the installed DSH payload keeps PACKAGE_NAME. */
+export const NPM_PACKAGE_NAME = '@pqcqcqc/dsh-codex-subagent'
 export const LEGACY_PACKAGE_NAME = 'dsh-subagent-bridge'
 export const LEGACY_ROW_ID = 'subagent-bridge'
 export const LEGACY_MCP_NAME = 'dsh-bridge'
@@ -222,7 +224,7 @@ export async function resolvePayload(explicitRoot?: string): Promise<ResolvedPay
   }
   for (const candidate of candidates) {
     const rootManifest = await manifestAt(candidate)
-    if (!rootManifest || rootManifest.name !== PACKAGE_NAME) continue
+    if (!rootManifest || (rootManifest.name !== PACKAGE_NAME && rootManifest.name !== NPM_PACKAGE_NAME)) continue
     // A checkout/root that contains a built self-contained dist: use dist as payload.
     const nested = join(candidate, 'dist')
     const nestedManifest = await manifestAt(nested)
