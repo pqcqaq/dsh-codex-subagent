@@ -1,8 +1,14 @@
-// @ts-nocheck
-// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
+// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti).
 import { ASSUMPTION_POLICY } from './constants.js'
 
-export function withAssumptionPolicy(settings, message) {
+/** The subset of resolved settings that controls the standing assumption instruction. */
+export interface AssumptionPolicySettings {
+  assumeDefaults?: boolean
+  assumptionPolicy?: string
+}
+
+/** Attach the standing instruction when the deployment wants it. */
+export function withAssumptionPolicy(settings: AssumptionPolicySettings, message: string): string {
   if (settings.assumeDefaults !== true) return message
   if (message.includes('ask_user_question')) return message
   const custom = typeof settings.assumptionPolicy === 'string' ? settings.assumptionPolicy.trim() : ''
@@ -11,13 +17,3 @@ export function withAssumptionPolicy(settings, message) {
   const brackets = /[\u3400-\u9fff]/.test(policy) ? ['（', '）'] : ['(', ')']
   return `${message}\n\n${brackets[0]}${policy}${brackets[1]}`
 }
-
-/**
- * Take over the questions a worker asks, so the calling agent can answer them.
- *
- * `ask_user_question` pauses the tool call until something answers on the
- * `user-questions/request` waterfall. The Web UI answers from the browser; for a worker
- * nobody is watching, the bridge answers instead and forwards the question to its caller.
- * @param state - bridge state.
- * @param agent - live agent of the worker session.
- */

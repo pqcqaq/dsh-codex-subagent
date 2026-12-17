@@ -1,9 +1,39 @@
-// @ts-nocheck
 // Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
 import { MAX_WAIT_SECONDS } from './constants.js'
 import { BRIDGE_PERMISSIONS, PERMISSION_HINT } from './permissions.js'
 
-export const TOOLS = [
+export type JsonSchemaType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'null'
+
+/** The JSON Schema subset used by the MCP tool catalog. */
+export interface JsonSchema {
+  type?: JsonSchemaType | readonly JsonSchemaType[]
+  description?: string
+  enum?: readonly (string | number | boolean)[]
+  items?: JsonSchema
+  properties?: Record<string, JsonSchema>
+  required?: readonly string[]
+  additionalProperties?: boolean | JsonSchema
+  minItems?: number
+  maxItems?: number
+  exclusiveMinimum?: number
+}
+
+/** Input schema of an MCP tool: always an object. */
+export interface ToolSchema {
+  type: 'object'
+  properties: Record<string, JsonSchema>
+  required?: readonly string[]
+  additionalProperties?: boolean
+}
+
+/** One entry of the `tools/list` MCP response. */
+export interface ToolDefinition {
+  name: string
+  description: string
+  inputSchema: ToolSchema
+}
+
+export const TOOLS: ToolDefinition[] = [
   {
     name: 'dsh_task',
     description:
@@ -233,15 +263,23 @@ export const TOOLS = [
   },
 ]
 
-const string = { type: 'string' }
-const number = { type: 'number' }
-const bool = { type: 'boolean' }
-const strings = { type: 'array', items: string }
-const target = { worker: string, operationId: string }
-const route = { type: { ...string, description: 'Configured task category. Explicit model takes priority.' }, budget: number }
-const isolation = { type: 'string', enum: ['worktree'] }
-const permission = { type: 'string', enum: BRIDGE_PERMISSIONS, description: PERMISSION_HINT }
-const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false })
+const string: JsonSchema = { type: 'string' }
+const number: JsonSchema = { type: 'number' }
+const bool: JsonSchema = { type: 'boolean' }
+const strings: JsonSchema = { type: 'array', items: string }
+const target: Record<string, JsonSchema> = { worker: string, operationId: string }
+const route: Record<string, JsonSchema> = {
+  type: { ...string, description: 'Configured task category. Explicit model takes priority.' },
+  budget: number,
+}
+const isolation: JsonSchema = { type: 'string', enum: ['worktree'] }
+const permission: JsonSchema = { type: 'string', enum: BRIDGE_PERMISSIONS, description: PERMISSION_HINT }
+const schema = (properties: Record<string, JsonSchema>, required: readonly string[] = []): ToolSchema => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+})
 for (const tool of TOOLS) {
   if (['dsh_spawn', 'dsh_task', 'dsh_followup'].includes(tool.name)) {
     Object.assign(tool.inputSchema.properties, route)
@@ -250,16 +288,16 @@ for (const tool of TOOLS) {
   if (['dsh_spawn', 'dsh_task'].includes(tool.name)) tool.inputSchema.properties.isolation = isolation
   if (tool.name === 'dsh_list_workers') tool.inputSchema = schema({ root: string, status: string, offset: number, limit: number, includeResults: bool })
 }
-const tasks = { type: 'array', minItems: 1, maxItems: 24, items: schema({
+const tasks: JsonSchema = { type: 'array', minItems: 1, maxItems: 24, items: schema({
   name: string, type: string, message: string, model: string, reasoningEffort: string, dependsOn: strings,
   files: { ...strings, description: 'Owned project-relative paths, [] for read-only. Required in orchestration.' },
   acceptance: string, isolation, permission,
 }, ['name', 'message']) }
-const batch = { tasks, cwd: string, goal: string, concurrency: number, retries: number, budget: { type: 'number', exclusiveMinimum: 0,
+const batch: Record<string, JsonSchema> = { tasks, cwd: string, goal: string, concurrency: number, retries: number, budget: { type: 'number', exclusiveMinimum: 0,
     description: 'Total workflow spending limit, including planning, retries and review. Requires configured prices and serializes execution. The final model call may overrun.' },
   timeoutMs: number, workspace: bool, isolation, permission, autoClose: bool, waitFor: { enum: ['all', 'any', 'first_success'], type: 'string' } }
 
-function add(name, description, properties, required) {
+function add(name: string, description: string, properties: Record<string, JsonSchema>, required?: readonly string[]): void {
   TOOLS.push({ name, description, inputSchema: schema(properties, required) })
 }
 add('dsh_status', 'Inspect activity, usage and changes by worker or operationId.', target)

@@ -6,7 +6,7 @@
  * is also the transport client used by the CLI (`tools`, `call`, `mcp-call`).
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, type Stats } from 'node:fs'
 import { access, chmod, cp, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
 import { homedir } from 'node:os'
@@ -29,8 +29,9 @@ export const LEGACY_HOOK_DIR_NAME = 'dsh-subagent-bridge'
 export const HOOK_MARKER = ' --dsh-bridge-hook-v1'
 export const HOOK_MATCHER =
   '^(Bash|apply_patch|Edit|Write|spawn_agent|Agent|mcp__.+__dsh_(spawn|task|dispatch|batch|followup))$'
-export const HOOK_EVENTS = ['UserPromptSubmit', 'PreToolUse']
-export const HOOK_STATUS_MESSAGES = {
+export const HOOK_EVENTS = ['UserPromptSubmit', 'PreToolUse'] as const
+export type HookEventName = (typeof HOOK_EVENTS)[number]
+export const HOOK_STATUS_MESSAGES: Record<HookEventName, string> = {
   UserPromptSubmit: 'DSH · 读取编排策略',
   PreToolUse: 'DSH · 检查执行方式',
 }
@@ -68,6 +69,30 @@ export interface ResolvedScope {
 }
 
 // ---------------------------------------------------------------------------
+// JSON and error helpers
+// ---------------------------------------------------------------------------
+
+type JsonPrimitive = string | number | boolean | null
+/** Any value that can appear in JSON text. */
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
+/** A JSON object value. */
+export type JsonObject = { [key: string]: JsonValue }
+
+function isObject(value: JsonValue | null | undefined): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Like `isObject`, but also accepts values statically typed as `object` (for example class instances). */
+function isRecord(value: JsonValue | object | null | undefined): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Narrow an arbitrary thrown value to a Node error carrying a string `code` (e.g. `ENOENT`). */
+function isErrorWithCode<T>(value: T): value is T & { code: string } {
+  return typeof value === 'object' && value !== null && 'code' in value && typeof value.code === 'string'
+}
+
+// ---------------------------------------------------------------------------
 // Small utilities
 // ---------------------------------------------------------------------------
 
@@ -77,11 +102,7 @@ export function expandHomePath(value: string): string {
   return value
 }
 
-function isObject(value: any): boolean {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function firstLine(text: any, max = 100): string {
+function firstLine(text: string | null | undefined, max = 100): string {
   const line = String(text ?? '').split(/\r?\n/).find((part) => part.trim() !== '') ?? ''
   const clean = line.replace(/\s+/g, ' ').trim()
   return clean.length > max ? clean.slice(0, max - 1) + '…' : clean
@@ -91,19 +112,19 @@ async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path)
     return true
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') return false
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === 'ENOENT') return false
     throw error
   }
 }
 
 /** Read a configuration file, refusing symlinks and non-regular files. */
 async function readRegular(path: string): Promise<Buffer | null> {
-  let stat
+  let stat: Stats
   try {
     stat = await lstat(path)
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') return null
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === 'ENOENT') return null
     throw error
   }
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`refusing to read non-regular file: ${path}`)
@@ -127,7 +148,7 @@ async function atomicWrite(path: string, data: string | Buffer, mode = 0o600): P
   }
 }
 
-function safeMessage(error: any): string {
+function safeMessage<T>(error: T): string {
   return error instanceof Error ? error.message : String(error)
 }
 
@@ -141,14 +162,39 @@ export function timestampForPath(date = new Date()): string {
 
 export interface ResolvedPayload {
   payloadDir: string
-  manifest: any
+  manifest: PackageManifest
   version: string
 }
 
-async function manifestAt(dir: string): Promise<any | null> {
+/** The subset of package.json fields this installer reads. */
+export interface PackageManifest {
+  name?: string
+  version?: string
+  main?: string
+  dependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
+}
+
+function stringMap(value: JsonValue | undefined): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined
+  const out: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(value)) if (typeof entry === 'string') out[key] = entry
+  return out
+}
+
+async function manifestAt(dir: string): Promise<PackageManifest | null> {
   try {
-    const parsed = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
-    return isObject(parsed) ? parsed : null
+    const parsed: JsonValue = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
+    if (!isObject(parsed)) return null
+    const manifest: PackageManifest = {}
+    if (typeof parsed.name === 'string') manifest.name = parsed.name
+    if (typeof parsed.version === 'string') manifest.version = parsed.version
+    if (typeof parsed.main === 'string') manifest.main = parsed.main
+    const dependencies = stringMap(parsed.dependencies)
+    if (dependencies) manifest.dependencies = dependencies
+    const optionalDependencies = stringMap(parsed.optionalDependencies)
+    if (optionalDependencies) manifest.optionalDependencies = optionalDependencies
+    return manifest
   } catch {
     return null
   }
@@ -214,7 +260,7 @@ async function findDependencyDir(name: string, fromDir: string): Promise<string 
   return null
 }
 
-interface ProductionDependency {
+export interface ProductionDependency {
   name: string
   dir: string
 }
@@ -265,7 +311,16 @@ export function resolveScope(options: ScopeOptions = {}): ResolvedScope {
   }
 }
 
-export function scopePaths(scope: ResolvedScope) {
+export interface ScopePaths {
+  profilePackage: string
+  cordisPatch: string
+  codexConfig: string
+  hooksFile: string
+  hooksDir: string
+  installState: string
+}
+
+export function scopePaths(scope: ResolvedScope): ScopePaths {
   return {
     profilePackage: join(scope.profileDir, 'package.json'),
     cordisPatch: join(scope.profileDir, 'cordis.patch.yml'),
@@ -276,7 +331,7 @@ export function scopePaths(scope: ResolvedScope) {
   }
 }
 
-export function validatePort(value: any): number {
+export function validatePort(value: string | number | null | undefined): number {
   const port = Number(value)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`invalid port: ${String(value)} (expected 1-65535)`)
   return port
@@ -319,19 +374,19 @@ function ephemeralPort(): Promise<number> {
     server.once('error', reject)
     server.listen({ port: 0, host: '127.0.0.1' }, () => {
       const address = server.address()
-      const port = isObject(address) ? Number((address as any).port) : 0
+      const port = address !== null && typeof address === 'object' ? Number(address.port) : 0
       server.close(() => (port > 0 ? resolvePromise(port) : reject(new Error('could not allocate a free port'))))
     })
   })
 }
 
-function isProcessAlive(pid: any): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
+function isProcessAlive(pid: number | null): boolean {
+  if (pid === null || !Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return true
-  } catch (error: any) {
-    return error?.code === 'EPERM'
+  } catch (error) {
+    return isErrorWithCode(error) && error.code === 'EPERM'
   }
 }
 
@@ -341,32 +396,33 @@ export interface EndpointInfo {
   token: string
   pid: number | null
   startedAt?: string
-  [key: string]: any
 }
 
-export function validEndpoint(value: any): value is EndpointInfo {
+export function validEndpoint(value: JsonValue | object | null | undefined): value is EndpointInfo {
+  if (!isRecord(value)) return false
+  const record = value
   return (
-    isObject(value) &&
-    Number.isInteger(value.port) &&
-    value.port > 0 &&
-    value.port < 65536 &&
-    typeof value.token === 'string' &&
-    /^[A-Za-z0-9_-]{32,}$/.test(value.token) &&
-    typeof value.url === 'string' &&
-    /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/mcp\//.test(value.url)
+    typeof record.port === 'number' &&
+    Number.isInteger(record.port) &&
+    record.port > 0 &&
+    record.port < 65536 &&
+    typeof record.token === 'string' &&
+    /^[A-Za-z0-9_-]{32,}$/.test(record.token) &&
+    typeof record.url === 'string' &&
+    /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/mcp\//.test(record.url)
   )
 }
 
 export async function readEndpointFile(endpointFile: string): Promise<EndpointInfo> {
-  let parsed: any
+  let parsed: JsonValue
   try {
     parsed = JSON.parse(await readRegularText(endpointFile) ?? '')
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') throw new Error(`endpoint file not found: ${endpointFile} (start DSH or run install)`)
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === 'ENOENT') throw new Error(`endpoint file not found: ${endpointFile} (start DSH or run install)`)
     throw new Error(`endpoint file is not readable JSON: ${endpointFile}`)
   }
   if (!validEndpoint(parsed)) throw new Error(`endpoint file is invalid: ${endpointFile}`)
-  return parsed as EndpointInfo
+  return parsed
 }
 
 // ---------------------------------------------------------------------------
@@ -375,9 +431,33 @@ export async function readEndpointFile(endpointFile: string): Promise<EndpointIn
 
 export interface RpcResponse {
   jsonrpc?: string
-  id?: any
-  result?: any
-  error?: { code?: number; message?: string; data?: any }
+  id?: string | number | null
+  result?: JsonValue
+  error?: RpcError
+}
+
+export interface RpcError {
+  code?: number | string
+  message?: string
+  data?: JsonValue
+}
+
+function toRpcError(value: JsonValue): RpcError {
+  if (!isObject(value)) return {}
+  const error: RpcError = {}
+  if (typeof value.code === 'number' || typeof value.code === 'string') error.code = value.code
+  if (typeof value.message === 'string') error.message = value.message
+  if (value.data !== undefined) error.data = value.data
+  return error
+}
+
+function toRpcResponse(record: JsonObject): RpcResponse {
+  const response: RpcResponse = {}
+  if (typeof record.jsonrpc === 'string') response.jsonrpc = record.jsonrpc
+  if (typeof record.id === 'string' || typeof record.id === 'number' || record.id === null) response.id = record.id
+  if (record.result !== undefined) response.result = record.result
+  if (record.error !== undefined) response.error = toRpcError(record.error)
+  return response
 }
 
 function redact(text: string, token?: string): string {
@@ -394,11 +474,11 @@ function redact(text: string, token?: string): string {
 export async function rpcRequest(
   endpoint: EndpointInfo,
   method: string,
-  params: any = undefined,
+  params: JsonValue | undefined = undefined,
   timeoutMs = 60000,
   id: string | number = randomUUID(),
 ): Promise<RpcResponse> {
-  const body: any = { jsonrpc: '2.0', id, method }
+  const body: { jsonrpc: string; id: string | number; method: string; params?: JsonValue } = { jsonrpc: '2.0', id, method }
   if (params !== undefined) body.params = params
   const target = `http://127.0.0.1:${endpoint.port}/mcp`
   let response: Response
@@ -409,14 +489,22 @@ export async function rpcRequest(
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     })
-  } catch (error: any) {
-    const cause = error?.cause?.code || error?.cause?.message || error?.code
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new Error(`MCP request timed out after ${timeoutMs} ms`)
+  } catch (error) {
+    let cause: string | number | undefined
+    if (error instanceof Error) {
+      const detail = error.cause
+      if (typeof detail === 'object' && detail !== null) {
+        if ('code' in detail && (typeof detail.code === 'string' || typeof detail.code === 'number') && detail.code !== '') cause = detail.code
+        else if ('message' in detail && typeof detail.message === 'string' && detail.message !== '') cause = detail.message
+      }
+      if (cause === undefined && 'code' in error && (typeof error.code === 'string' || typeof error.code === 'number')) cause = error.code
+    }
+    if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`MCP request timed out after ${timeoutMs} ms`)
     throw new Error(redact(`MCP request failed (${method}): ${safeMessage(error)}${cause ? ` [${cause}]` : ''}`, endpoint.token))
   }
   const raw = await response.text()
   if (!response.ok) throw new Error(redact(`MCP server returned HTTP ${response.status} for ${method}`, endpoint.token))
-  let parsed: any
+  let parsed: JsonValue
   try {
     parsed = JSON.parse(raw)
   } catch {
@@ -425,29 +513,32 @@ export async function rpcRequest(
   if (!isObject(parsed) || (parsed.result === undefined && parsed.error === undefined)) {
     throw new Error(`MCP server returned an invalid JSON-RPC response for ${method}`)
   }
-  return parsed as RpcResponse
+  return toRpcResponse(parsed)
 }
 
 export interface ToolOutcome {
   isError: boolean
   text: string
-  result: any
+  result: JsonValue
 }
 
 /** Invoke one MCP tool over loopback. Throws only for transport / JSON-RPC errors. */
 export async function invokeTool(
   endpoint: EndpointInfo,
   tool: string,
-  args: Record<string, any>,
+  args: JsonObject,
   timeoutMs = 0,
 ): Promise<ToolOutcome> {
   const effectiveTimeout = timeoutMs > 0 ? timeoutMs : 660000
   const response = await rpcRequest(endpoint, 'tools/call', { name: tool, arguments: args ?? {} }, effectiveTimeout)
   if (response.error) throw new Error(`JSON-RPC error ${response.error.code ?? ''}: ${redact(response.error.message ?? 'unknown error', endpoint.token)}`.trim())
   const result = response.result ?? {}
-  const content = Array.isArray(result?.content) ? result.content : []
-  const text = content.filter((entry: any) => entry && entry.type === 'text' && typeof entry.text === 'string').map((entry: any) => entry.text).join('\n')
-  return { isError: result?.isError === true, text, result }
+  const content = isObject(result) && Array.isArray(result.content) ? result.content : []
+  const text = content
+    .filter((entry): entry is JsonObject => isObject(entry) && entry.type === 'text' && typeof entry.text === 'string')
+    .map((entry) => (typeof entry.text === 'string' ? entry.text : ''))
+    .join('\n')
+  return { isError: isObject(result) && result.isError === true, text, result }
 }
 
 /** Quick ping used for status/doctor. Never throws. */
@@ -576,7 +667,7 @@ function yamlUnquote(value: string): string {
   return raw
 }
 
-interface CordisRow {
+export interface CordisRow {
   id: string
   name?: string
   port?: number
@@ -769,7 +860,27 @@ export function removeCordisRow(text: string, id = ROW_ID): { text: string; remo
 // Codex hooks (runtime + hooks.json merge)
 // ---------------------------------------------------------------------------
 
-export function hookGroup(event: string, command: string): any {
+/** One Codex hook handler as stored in `hooks.json`; unrelated fields are preserved. */
+export interface HookHandler {
+  type?: JsonValue
+  command?: JsonValue
+  timeout?: JsonValue
+  statusMessage?: JsonValue
+  [key: string]: JsonValue | undefined
+}
+
+/** One hook group as stored in `hooks.json`. */
+export interface HookGroup {
+  matcher?: JsonValue
+  hooks: HookHandler[]
+}
+
+/** The shape of `hooks.json` that this installer edits; other top-level keys are preserved untouched. */
+export interface HooksData {
+  hooks: Record<string, HookGroup[]>
+}
+
+export function hookGroup(event: HookEventName, command: string): HookGroup {
   return {
     ...(event === 'PreToolUse' ? { matcher: HOOK_MATCHER } : {}),
     hooks: [
@@ -798,7 +909,7 @@ export async function locateHookNode(): Promise<string> {
   if (/^node(?:\.exe)?$/i.test(basename(process.execPath))) return process.execPath
   const paths = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', join(homedir(), '.volta', 'bin'), ...(process.env.PATH ?? '').split(delimiter)]
   const nvm = join(homedir(), '.nvm', 'versions', 'node')
-  const versions = await readdir(nvm).catch(() => [] as string[])
+  const versions = await readdir(nvm).catch<string[]>(() => [])
   for (const version of versions
     .filter((v) => /^v\d+\.\d+\.\d+$/.test(v) && Number(v.slice(1).split('.')[0]) >= 22)
     .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
@@ -833,21 +944,14 @@ export function hookCommand(nodePath: string, runtimePath: string): string {
   return quoteHookArg(nodePath) + ' ' + quoteHookArg(runtimePath) + HOOK_MARKER
 }
 
-interface OwnedHook {
-  kind: 'runtime' | 'wrapper'
-  path: string
-  hash?: string
-  event?: string
-}
-
 /**
  * Recognize bridge hooks written by this installer or by the legacy bridge (direct node or .cmd wrapper).
  * Both the canonical folder and the legacy `dsh-subagent-bridge` folder are inspected so a first
  * install replaces stale legacy hook entries instead of leaving duplicate hooks behind.
  */
-export function ownedHookHandler(handler: any, hooksDir: string, includeLegacy = true): OwnedHook | null {
-  if (!isObject(handler) || handler.type !== 'command' || typeof handler.command !== 'string' || !handler.command.endsWith(HOOK_MARKER)) return null
-  const command = handler.command
+export function ownedHookHandler(handler: HookHandler | null | undefined, hooksDir: string, includeLegacy = true): OwnedHook | null {
+  const command = handler?.command
+  if (!handler || handler.type !== 'command' || typeof command !== 'string' || !command.endsWith(HOOK_MARKER)) return null
   const legacyDir = join(dirname(hooksDir), LEGACY_HOOK_DIR_NAME)
   const dirs = includeLegacy && resolve(legacyDir) !== resolve(hooksDir) ? [hooksDir, legacyDir] : [hooksDir]
   const runtimeMatch = command.match(/bridge-([a-f0-9]{64})\.mjs['"] --dsh-bridge-hook-v1$/)
@@ -871,40 +975,62 @@ export function ownedHookHandler(handler: any, hooksDir: string, includeLegacy =
   return null
 }
 
-export function parseHooksData(raw: string | null, label = 'hooks.json'): any {
+function hooksShapeError(label: string, event: string): Error {
+  return new Error(`${label} hooks.${event} has an unexpected shape; refusing to modify it (original untouched)`)
+}
+
+function parseHooksRecord(value: JsonObject, label: string): Record<string, HookGroup[]> {
+  const hooks: Record<string, HookGroup[]> = {}
+  for (const [event, groupsValue] of Object.entries(value)) {
+    if (!Array.isArray(groupsValue)) throw hooksShapeError(label, event)
+    const groups: HookGroup[] = []
+    for (const groupValue of groupsValue) {
+      if (!isObject(groupValue)) throw hooksShapeError(label, event)
+      const handlersValue = groupValue.hooks
+      if (!Array.isArray(handlersValue)) throw hooksShapeError(label, event)
+      const handlers: HookHandler[] = []
+      for (const handlerValue of handlersValue) {
+        if (!isObject(handlerValue)) throw hooksShapeError(label, event)
+        handlers.push({ ...handlerValue })
+      }
+      groups.push({ ...groupValue, hooks: handlers })
+    }
+    hooks[event] = groups
+  }
+  return hooks
+}
+
+export function parseHooksData(raw: string | null, label = 'hooks.json'): HooksData {
   if (raw == null || raw.trim() === '') return { hooks: {} }
-  let data: any
+  let data: JsonValue
   try {
     data = JSON.parse(raw)
   } catch {
     throw new Error(`${label} is not valid JSON; refusing to modify it (original untouched)`)
   }
-  if (!isObject(data) || ('hooks' in data && !isObject(data.hooks))) {
+  if (!isObject(data)) {
     throw new Error(`${label} does not have a safe hooks object; refusing to modify it (original untouched)`)
   }
-  data.hooks ??= {}
-  for (const event of HOOK_EVENTS) {
-    if (!(event in data.hooks)) continue
-    const groups = data.hooks[event]
-    if (!Array.isArray(groups) || !groups.every((g: any) => isObject(g) && Array.isArray(g.hooks) && g.hooks.every((h: any) => isObject(h)))) {
-      throw new Error(`${label} hooks.${event} has an unexpected shape; refusing to modify it (original untouched)`)
-    }
-  }
-  return data
+  const rawHooks = data.hooks
+  let hooks: Record<string, HookGroup[]>
+  if (rawHooks === undefined) hooks = {}
+  else if (isObject(rawHooks)) hooks = parseHooksRecord(rawHooks, label)
+  else throw new Error(`${label} does not have a safe hooks object; refusing to modify it (original untouched)`)
+  return { ...data, hooks }
 }
 
-function filterOwnedHooks(data: any, hooksDir: string, includeLegacy = true): OwnedHook[] {
+function filterOwnedHooks(data: HooksData, hooksDir: string, includeLegacy = true): OwnedHook[] {
   const removed: OwnedHook[] = []
   // Scan every event present, not just the ones this version writes: older
   // releases used PostToolUse, and a migrated profile must not keep invoking a
   // bridge hook that no longer exists after the runtime is replaced.
-  for (const event of Object.keys(data.hooks ?? {})) {
+  for (const event of Object.keys(data.hooks)) {
     const groups = data.hooks[event]
     if (!Array.isArray(groups)) continue
-    const keptGroups: any[] = []
+    const keptGroups: HookGroup[] = []
     for (const group of groups) {
       let changed = false
-      const keptHandlers: any[] = []
+      const keptHandlers: HookHandler[] = []
       for (const handler of group.hooks) {
         const owned = ownedHookHandler(handler, hooksDir, includeLegacy)
         if (owned) {
@@ -923,7 +1049,7 @@ function filterOwnedHooks(data: any, hooksDir: string, includeLegacy = true): Ow
   return removed
 }
 
-function addInstalledHooks(data: any, command: string): void {
+function addInstalledHooks(data: HooksData, command: string): void {
   for (const event of HOOK_EVENTS) {
     if (!Array.isArray(data.hooks[event])) data.hooks[event] = []
     data.hooks[event].push(hookGroup(event, command))
@@ -931,14 +1057,14 @@ function addInstalledHooks(data: any, command: string): void {
 }
 
 /** Merge our two hook groups into hooks.json, replacing any existing bridge hook groups. */
-export function mergeHooksJson(raw: string | null, hooksDir: string, command: string): { text: string; removed: OwnedHook[]; data: any } {
+export function mergeHooksJson(raw: string | null, hooksDir: string, command: string): { text: string; removed: OwnedHook[]; data: HooksData } {
   const data = parseHooksData(raw)
   const removed = filterOwnedHooks(data, hooksDir, true)
   addInstalledHooks(data, command)
   return { text: JSON.stringify(data, null, 2) + '\n', removed, data }
 }
 
-export function stripHooksJson(raw: string | null, hooksDir: string, includeLegacy = false): { text: string; removed: OwnedHook[]; data: any; changed: boolean } {
+export function stripHooksJson(raw: string | null, hooksDir: string, includeLegacy = false): { text: string; removed: OwnedHook[]; data: HooksData; changed: boolean } {
   const data = parseHooksData(raw)
   const before = JSON.stringify(data, null, 2)
   const removed = filterOwnedHooks(data, hooksDir, includeLegacy)
@@ -993,16 +1119,16 @@ function wrapperContent(): string {
 async function listBridgeRuntimeFiles(hooksDir: string): Promise<string[]> {
   try {
     return (await readdir(hooksDir)).filter((name) => /^bridge-[a-f0-9]{64}\.mjs$/.test(name)).map((name) => join(hooksDir, name))
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') return []
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === 'ENOENT') return []
     throw error
   }
 }
 
-function referencedRuntimePaths(data: any, hooksDir: string): Set<string> {
+function referencedRuntimePaths(data: HooksData, hooksDir: string): Set<string> {
   const out = new Set<string>()
-  for (const event of Object.keys(data?.hooks ?? {})) {
-    for (const group of data?.hooks?.[event] ?? []) {
+  for (const event of Object.keys(data.hooks)) {
+    for (const group of data.hooks[event] ?? []) {
       for (const handler of Array.isArray(group?.hooks) ? group.hooks : []) {
         const owned = ownedHookHandler(handler, hooksDir)
         if (owned?.kind === 'runtime') out.add(owned.path)
@@ -1012,15 +1138,55 @@ function referencedRuntimePaths(data: any, hooksDir: string): Set<string> {
   return out
 }
 
+export interface OwnedHook {
+  kind: 'runtime' | 'wrapper'
+  path: string
+  hash?: string
+  event?: string
+}
+
 // ---------------------------------------------------------------------------
 // Backup session
 // ---------------------------------------------------------------------------
 
+interface BackupFileEntry {
+  path: string
+  existed: boolean
+  mode?: number
+  backup?: string
+}
+
+interface BackupDirEntry {
+  path: string
+  existed: boolean
+  backup?: string
+}
+
+interface BackupManifest {
+  schemaVersion: number
+  package: string
+  createdAt: string
+  files: BackupFileEntry[]
+  dirs: BackupDirEntry[]
+}
+
+interface TrackedFileEntry {
+  existed: boolean
+  content?: Buffer
+  mode?: number
+  backupName?: string
+}
+
+interface TrackedDirEntry {
+  existed: boolean
+  backupName?: string
+}
+
 class BackupSession {
   dir: string
-  manifest: any = { schemaVersion: 1, package: PACKAGE_NAME, createdAt: new Date().toISOString(), files: [], dirs: [] }
-  files = new Map<string, { existed: boolean; content?: Buffer; mode?: number; backupName?: string }>()
-  dirs = new Map<string, { existed: boolean; backupName?: string }>()
+  manifest: BackupManifest = { schemaVersion: 1, package: PACKAGE_NAME, createdAt: new Date().toISOString(), files: [], dirs: [] }
+  files = new Map<string, TrackedFileEntry>()
+  dirs = new Map<string, TrackedDirEntry>()
   private counter = 0
 
   constructor(root: string, kind: string) {
@@ -1035,11 +1201,11 @@ class BackupSession {
 
   async trackFile(path: string): Promise<void> {
     if (this.files.has(path)) return
-    let stat
+    let stat: Stats
     try {
       stat = await lstat(path)
-    } catch (error: any) {
-      if (error?.code === 'ENOENT') {
+    } catch (error) {
+      if (isErrorWithCode(error) && error.code === 'ENOENT') {
         this.files.set(path, { existed: false })
         this.manifest.files.push({ path, existed: false })
         return
@@ -1057,11 +1223,11 @@ class BackupSession {
 
   async trackDir(path: string): Promise<void> {
     if (this.dirs.has(path)) return
-    let stat
+    let stat: Stats
     try {
       stat = await lstat(path)
-    } catch (error: any) {
-      if (error?.code === 'ENOENT') {
+    } catch (error) {
+      if (isErrorWithCode(error) && error.code === 'ENOENT') {
         this.dirs.set(path, { existed: false })
         this.manifest.dirs.push({ path, existed: false })
         return
@@ -1149,8 +1315,8 @@ async function stagePayload(payload: ResolvedPayload, targetDir: string): Promis
       await cp(dep.dir, destination, { recursive: true, force: true })
     }
     // Swap the staged directory into place.
-    let existing: any = null
-    try { existing = await lstat(targetDir) } catch (error: any) { if (error?.code !== 'ENOENT') throw error }
+    let existing: Stats | null = null
+    try { existing = await lstat(targetDir) } catch (error) { if (!isErrorWithCode(error) || error.code !== 'ENOENT') throw error }
     if (existing) {
       if (existing.isSymbolicLink() || !existing.isDirectory()) throw new Error(`refusing to replace non-directory install target: ${targetDir}`)
       await rm(targetDir, { recursive: true, force: true })
@@ -1166,51 +1332,77 @@ async function stagePayload(payload: ResolvedPayload, targetDir: string): Promis
 // Shared state readers
 // ---------------------------------------------------------------------------
 
-async function readInstallState(path: string): Promise<any | null> {
+async function readInstallState(path: string): Promise<JsonObject | null> {
   try {
-    const parsed = JSON.parse((await readRegularText(path)) ?? '')
+    const parsed: JsonValue = JSON.parse((await readRegularText(path)) ?? '')
     return isObject(parsed) ? parsed : null
   } catch {
     return null
   }
 }
 
-async function readProfileForEdit(path: string): Promise<{ raw: Buffer | null; data: any }> {
+interface ProfileDsh {
+  profile: {
+    bundles: JsonValue[]
+    [key: string]: JsonValue
+  }
+  [key: string]: JsonValue
+}
+
+interface ProfileData {
+  dependencies: Record<string, JsonValue>
+  dsh: ProfileDsh
+  [key: string]: JsonValue
+}
+
+async function readProfileForEdit(path: string): Promise<{ raw: Buffer | null; data: ProfileData }> {
   const raw = await readRegular(path)
-  let data: any
+  let parsed: JsonValue
   if (raw === null) {
-    data = { name: `dsh-profile-${DEFAULT_PROFILE}`, private: true, dependencies: {}, dsh: { profile: { bundles: [] } } }
+    parsed = { name: `dsh-profile-${DEFAULT_PROFILE}`, private: true, dependencies: {}, dsh: { profile: { bundles: [] } } }
   } else {
     try {
-      data = JSON.parse(raw.toString('utf8'))
+      parsed = JSON.parse(raw.toString('utf8'))
     } catch {
       throw new Error(`profile package.json is not valid JSON: ${path} (original untouched)`)
     }
-    if (!isObject(data)) throw new Error(`profile package.json is not an object: ${path} (original untouched)`)
+    if (!isObject(parsed)) throw new Error(`profile package.json is not an object: ${path} (original untouched)`)
   }
-  if (data.dependencies !== undefined && !isObject(data.dependencies)) throw new Error(`profile package.json "dependencies" is not an object: ${path}`)
-  if (data.dsh !== undefined && !isObject(data.dsh)) throw new Error(`profile package.json "dsh" is not an object: ${path}`)
-  if (data.dsh?.profile !== undefined && !isObject(data.dsh.profile)) throw new Error(`profile package.json "dsh.profile" is not an object: ${path}`)
-  if (data.dsh?.profile?.bundles !== undefined && !Array.isArray(data.dsh.profile.bundles)) throw new Error(`profile package.json "dsh.profile.bundles" is not an array: ${path}`)
-  return { raw, data }
+  if (!isObject(parsed)) throw new Error(`profile package.json is not an object: ${path} (original untouched)`)
+  const data = parsed
+  const rawDependencies = data.dependencies
+  if (rawDependencies !== undefined && !isObject(rawDependencies)) throw new Error(`profile package.json "dependencies" is not an object: ${path}`)
+  const dsh = data.dsh
+  if (dsh !== undefined && !isObject(dsh)) throw new Error(`profile package.json "dsh" is not an object: ${path}`)
+  const rawProfile = isObject(dsh) ? dsh.profile : undefined
+  if (rawProfile !== undefined && !isObject(rawProfile)) throw new Error(`profile package.json "dsh.profile" is not an object: ${path}`)
+  const rawBundles = isObject(rawProfile) ? rawProfile.bundles : undefined
+  if (rawBundles !== undefined && !Array.isArray(rawBundles)) throw new Error(`profile package.json "dsh.profile.bundles" is not an array: ${path}`)
+  return { raw, data: ensureProfileShape(data) }
 }
 
-function ensureProfileShape(data: any): void {
-  data.dependencies ??= {}
-  data.dsh ??= {}
-  data.dsh.profile ??= {}
-  data.dsh.profile.bundles ??= []
+function ensureProfileShape(data: JsonObject): ProfileData {
+  const existingDependencies = data.dependencies
+  const dependencies: JsonObject = isObject(existingDependencies) ? existingDependencies : (data.dependencies = {})
+  const existingDsh = data.dsh
+  const dsh: JsonObject = isObject(existingDsh) ? existingDsh : (data.dsh = {})
+  const existingProfile = dsh.profile
+  const profile: JsonObject = isObject(existingProfile) ? existingProfile : (dsh.profile = {})
+  const existingBundles = profile.bundles
+  const bundles: JsonValue[] = Array.isArray(existingBundles) ? existingBundles : (profile.bundles = [])
+  return { ...data, dependencies, dsh: { ...dsh, profile: { ...profile, bundles } } }
 }
 
-function removeLegacyFromProfile(data: any): { removed: boolean; notes: string[] } {
+function removeLegacyFromProfile(data: ProfileData): { removed: boolean; notes: string[] } {
   let removed = false
-  if (data.dependencies && Object.prototype.hasOwnProperty.call(data.dependencies, LEGACY_PACKAGE_NAME)) {
+  if (Object.prototype.hasOwnProperty.call(data.dependencies, LEGACY_PACKAGE_NAME)) {
     delete data.dependencies[LEGACY_PACKAGE_NAME]
     removed = true
   }
-  if (Array.isArray(data.dsh?.profile?.bundles)) {
-    const filtered = data.dsh.profile.bundles.filter((name: any) => name !== LEGACY_PACKAGE_NAME)
-    if (filtered.length !== data.dsh.profile.bundles.length) {
+  if (Array.isArray(data.dsh.profile.bundles)) {
+    const bundles = data.dsh.profile.bundles
+    const filtered = bundles.filter((name) => name !== LEGACY_PACKAGE_NAME)
+    if (filtered.length !== bundles.length) {
       data.dsh.profile.bundles = filtered
       removed = true
     }
@@ -1230,14 +1422,14 @@ async function buildHooksPlan(scope: ResolvedScope, payloadDir: string): Promise
   return { script, hash, runtimePath, command: hookCommand(node, runtimePath) }
 }
 
-function sameHooksState(data: any, command: string): boolean {
+function sameHooksState(data: HooksData, command: string): boolean {
   for (const event of HOOK_EVENTS) {
-    const groups = data?.hooks?.[event]
+    const groups = data.hooks[event]
     if (!Array.isArray(groups)) return false
     // Unrelated hook groups (user or other plugins) are allowed; our exact
     // group must be present exactly once per event.
     const expected = hookGroup(event, command)
-    if (groups.filter((group: any) => isDeepStrictEqual(group, expected)).length !== 1) return false
+    if (groups.filter((group) => isDeepStrictEqual(group, expected)).length !== 1) return false
   }
   return true
 }
@@ -1246,7 +1438,53 @@ function sameHooksState(data: any, command: string): boolean {
 // Install
 // ---------------------------------------------------------------------------
 
-export async function install(options: InstallOptions = {}): Promise<any> {
+export interface InstallReport {
+  ok: boolean
+  package: string
+  version: string
+  dshHome: string
+  profile: string
+  profileDir: string
+  codexHome: string
+  targetDir: string
+  port: number
+  endpointFile: string
+  workersFile: string
+  mcpName: string
+  mcpRegistered: boolean
+  mcpSkipped: boolean
+  hooksInstalled: boolean
+  hooksSkipped: boolean
+  hooksChanged: boolean
+  payloadCopied: boolean
+  replacedExisting: boolean
+  replacedLegacy: boolean
+  liveEndpointPreserved: boolean
+  backupDir: string
+  warnings: string[]
+  nextSteps: string[]
+}
+
+/** Persisted install marker (`<stateDir>/install.json`). */
+export interface InstallState {
+  schemaVersion: number
+  package: string
+  version: string
+  installedAt: string
+  dshHome: string
+  profile: string
+  codexHome: string
+  targetDir: string
+  port: number
+  endpointFile: string
+  workersFile: string
+  mcpName: string
+  mcpRegistered: boolean
+  hooksInstalled: boolean
+  backupDir: string
+}
+
+export async function install(options: InstallOptions = {}): Promise<InstallReport> {
   const scope = resolveScope(options)
   const paths = scopePaths(scope)
   const hooksWanted = options.hooks !== false
@@ -1254,8 +1492,8 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   const replace = options.replace === true
 
   // --- Validate inputs and inspect existing state before touching anything. ---
-  let profileDirStat: any
-  try { profileDirStat = await lstat(scope.profileDir) } catch (error: any) { if (error?.code === 'ENOENT') profileDirStat = null; else throw error }
+  let profileDirStat: Stats | null
+  try { profileDirStat = await lstat(scope.profileDir) } catch (error) { if (isErrorWithCode(error) && error.code === 'ENOENT') profileDirStat = null; else throw error }
   if (!profileDirStat) throw new Error(`DSH profile not found: ${scope.profileDir} (checked --dsh-home ${scope.dshHome} --profile ${scope.profile})`)
   if (!profileDirStat.isDirectory() || profileDirStat.isSymbolicLink()) throw new Error(`DSH profile path is not a regular directory: ${scope.profileDir}`)
 
@@ -1264,8 +1502,8 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   const version = payload.version
   const targetDir = scope.targetDir
 
-  let targetStat: any = null
-  try { targetStat = await lstat(targetDir) } catch (error: any) { if (error?.code !== 'ENOENT') throw error }
+  let targetStat: Stats | null = null
+  try { targetStat = await lstat(targetDir) } catch (error) { if (!isErrorWithCode(error) || error.code !== 'ENOENT') throw error }
   if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isDirectory())) throw new Error(`install target is not a regular directory: ${targetDir}`)
   const isSelf = resolve(payload.payloadDir) === resolve(targetDir)
 
@@ -1284,15 +1522,15 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   if (legacyInProfile && !replace) warnings.push('legacy dsh-subagent-bridge registration detected; it was left registered. Re-run with --replace to retire it.')
 
   // Endpoint analysis (never prints the token).
-  let existingEndpoint: any = null
+  let existingEndpoint: EndpointInfo | null = null
   try {
     const raw = await readRegularText(scope.endpointFile)
     if (raw != null && raw.trim() !== '') {
-      const parsed = JSON.parse(raw)
+      const parsed: JsonValue = JSON.parse(raw)
       if (validEndpoint(parsed)) existingEndpoint = parsed
     }
-  } catch (error: any) {
-    if (error?.code === 'ENOENT') existingEndpoint = null
+  } catch (error) {
+    if (isErrorWithCode(error) && error.code === 'ENOENT') existingEndpoint = null
     // Corrupt endpoint files are treated as stale and replaced (backed up first).
   }
   let endpointLive = false
@@ -1317,7 +1555,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   let port: number
   let liveEndpointPreserved = false
   if (requestedPort !== null) {
-    if (endpointLive && existingEndpoint.port !== requestedPort) {
+    if (endpointLive && existingEndpoint && existingEndpoint.port !== requestedPort) {
       throw new Error(
         `the bridge is currently running on port ${existingEndpoint.port}; stop DSH (or uninstall) before changing the port to ${requestedPort}`,
       )
@@ -1334,7 +1572,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
     } else {
       throw new Error(`requested port ${requestedPort} is already in use; choose another --port or omit it to auto-select a free port`)
     }
-  } else if (endpointLive) {
+  } else if (endpointLive && existingEndpoint) {
     port = existingEndpoint.port
     liveEndpointPreserved = true
   } else {
@@ -1342,7 +1580,8 @@ export async function install(options: InstallOptions = {}): Promise<any> {
     if (endpointPortOpen && existingEndpoint?.port) {
       // Our tracked endpoint is stale (pid gone) but another process holds the port; do not reuse it.
     } else if (existingEndpoint?.port) candidates.push(existingEndpoint.port)
-    if (oldRow.found && Number.isInteger(oldRow.port) && oldRow.port! > 0) candidates.push(oldRow.port!)
+    const rowPort = oldRow.port
+    if (oldRow.found && typeof rowPort === 'number' && Number.isInteger(rowPort) && rowPort > 0) candidates.push(rowPort)
     if (!endpointPortOpen) candidates.push(DEFAULT_PORT)
     // The default candidate is already included above when open; push again is harmless (dedup below).
     const seen = new Set<number>()
@@ -1367,14 +1606,14 @@ export async function install(options: InstallOptions = {}): Promise<any> {
     port = chosen ?? (await ephemeralPort())
   }
 
-  const oldPort = oldRow.found && Number.isInteger(oldRow.port) ? oldRow.port : null
+  const oldPort = oldRow.found && typeof oldRow.port === 'number' && Number.isInteger(oldRow.port) ? oldRow.port : null
   if (requestedPort === null && oldPort !== null && port !== oldPort && endpointLive) {
-    throw new Error(`the bridge is running on port ${existingEndpoint.port}; stop DSH before changing the configured port`)
+    throw new Error(`the bridge is running on port ${existingEndpoint?.port ?? port}; stop DSH before changing the configured port`)
   }
 
   // Token / endpoint value.
   const token = existingEndpoint?.token ?? randomBytes(24).toString('base64url')
-  const endpointValue = { url: `http://127.0.0.1:${port}/mcp/${token}`, port, token, pid: null, startedAt: new Date().toISOString() }
+  const endpointValue: EndpointInfo = { url: `http://127.0.0.1:${port}/mcp/${token}`, port, token, pid: null, startedAt: new Date().toISOString() }
 
   // Payload copy decision (same-version payload is kept unless --replace).
   const healthy = targetStat ? await payloadHealthy(targetDir, payload) : false
@@ -1386,7 +1625,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   // --- Backup + mutation transaction. ---
   const backup = await newBackupSession(scope, 'install')
   const createdStaging: string[] = []
-  const report: any = {
+  const report: InstallReport = {
     ok: true,
     package: PACKAGE_NAME,
     version,
@@ -1452,11 +1691,10 @@ export async function install(options: InstallOptions = {}): Promise<any> {
       }
       await atomicWrite(scope.workersFile, JSON.stringify(emptyRegistry, null, 2) + '\n', 0o600)
     }
-    if (preserveEndpoint) report.port = existingEndpoint.port
+    if (preserveEndpoint && existingEndpoint) report.port = existingEndpoint.port
 
     // 3. Profile package.json.
-    let profileData = profileState.data
-    ensureProfileShape(profileData)
+    const profileData = profileState.data
     if (replace && legacyInProfile) {
       removeLegacyFromProfile(profileData)
       report.replacedLegacy = true
@@ -1473,7 +1711,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
     }
     cordisText = upsertCordisRow(cordisText, {
       name: PACKAGE_NAME,
-      port: preserveEndpoint ? existingEndpoint.port : port,
+      port: preserveEndpoint && existingEndpoint ? existingEndpoint.port : port,
       dashboard: true,
       endpointFile: scope.endpointFile,
       workersFile: scope.workersFile,
@@ -1527,7 +1765,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
     }
 
     // 7. Install state for status/uninstall.
-    const state = {
+    const state: InstallState = {
       schemaVersion: 1,
       package: PACKAGE_NAME,
       version,
@@ -1536,7 +1774,7 @@ export async function install(options: InstallOptions = {}): Promise<any> {
       profile: scope.profile,
       codexHome: scope.codexHome,
       targetDir,
-      port: preserveEndpoint ? existingEndpoint.port : port,
+      port: preserveEndpoint && existingEndpoint ? existingEndpoint.port : port,
       endpointFile: scope.endpointFile,
       workersFile: scope.workersFile,
       mcpName: scope.mcpName,
@@ -1552,12 +1790,12 @@ export async function install(options: InstallOptions = {}): Promise<any> {
       `Check health with: dsh-codex-subagent doctor`,
     ]
     return report
-  } catch (error: any) {
+  } catch (error) {
     let rollbackNote = ''
     try {
       await backup.rollback()
       rollbackNote = `; changes rolled back (backup kept at ${backup.dir})`
-    } catch (rollbackError: any) {
+    } catch (rollbackError) {
       rollbackNote = `; rollback was incomplete (backup at ${backup.dir}): ${safeMessage(rollbackError)}`
     }
     throw new Error(`install failed: ${safeMessage(error)}${rollbackNote}`)
@@ -1567,10 +1805,10 @@ export async function install(options: InstallOptions = {}): Promise<any> {
   }
 }
 
-function collectOwnedFromData(data: any, hooksDir: string): OwnedHook[] {
+function collectOwnedFromData(data: HooksData, hooksDir: string): OwnedHook[] {
   const out: OwnedHook[] = []
-  for (const event of Object.keys(data?.hooks ?? {})) {
-    for (const group of data?.hooks?.[event] ?? []) {
+  for (const event of Object.keys(data.hooks)) {
+    for (const group of data.hooks[event] ?? []) {
       for (const handler of Array.isArray(group?.hooks) ? group.hooks : []) {
         const owned = ownedHookHandler(handler, hooksDir)
         if (owned) out.push(owned)
@@ -1584,26 +1822,99 @@ function collectOwnedFromData(data: any, hooksDir: string): OwnedHook[] {
 // Status
 // ---------------------------------------------------------------------------
 
-export async function getStatus(options: ScopeOptions = {}): Promise<any> {
+export interface StatusProfileState {
+  exists: boolean
+  valid: boolean
+  dependency: string | null
+  bundleRegistered: boolean
+}
+
+export interface StatusCordis {
+  found: boolean
+  name: string | null
+  port: number | null
+  dashboard: string | null
+  endpointFile: string | null
+  workersFile: string | null
+}
+
+export interface StatusEndpoint {
+  file: string
+  exists: boolean
+  valid: boolean
+  port: number | null
+  pidAlive: boolean
+  portOpen: boolean
+  reachable: boolean
+  error: string | undefined
+}
+
+export interface StatusHooks {
+  dir: string
+  configured: boolean
+  installed: boolean
+  active: boolean
+  runtimeExists: boolean
+  wrapperExists: boolean
+  configuredHandlers?: number
+  runtimeMatches?: boolean
+  expectedRuntime?: string
+  error?: string
+}
+
+export interface StatusMcp {
+  name: string
+  configFile: string
+  configured: boolean
+  urlIsLoopback: boolean
+}
+
+export interface StatusReport {
+  installed: boolean
+  partial: boolean
+  package: string
+  version: string | null
+  availableVersion: string | null
+  dshHome: string
+  profile: string
+  profileDir: string
+  codexHome: string
+  targetDir: string
+  targetDirExists: boolean
+  profileState: StatusProfileState
+  cordis: StatusCordis
+  legacy: { found: boolean }
+  endpoint: StatusEndpoint
+  workersFile: string
+  mcp: StatusMcp
+  hooks: StatusHooks
+}
+
+export async function getStatus(options: ScopeOptions = {}): Promise<StatusReport> {
   const scope = resolveScope(options)
   const paths = scopePaths(scope)
   let payload: ResolvedPayload | null = null
   try { payload = await resolvePayload(options.packageRoot) } catch {}
 
-  let targetManifest: any = null
-  try { targetManifest = JSON.parse((await readRegularText(join(scope.targetDir, 'package.json'))) ?? '') } catch {}
+  let targetManifest: PackageManifest | null = null
+  try { targetManifest = await manifestAt(scope.targetDir) } catch {}
   const targetDirExists = await pathExists(scope.targetDir)
 
-  let profile: any = { exists: false, valid: false, dependency: null, bundleRegistered: false }
+  let profile: StatusProfileState = { exists: false, valid: false, dependency: null, bundleRegistered: false }
   try {
     const raw = await readRegularText(paths.profilePackage)
     if (raw !== null) {
-      const data = JSON.parse(raw)
+      const data: JsonValue = JSON.parse(raw)
+      const record = isObject(data) ? data : null
+      const dependencies = record && isObject(record.dependencies) ? record.dependencies : null
+      const dependency = dependencies?.[PACKAGE_NAME]
+      const dsh = record && isObject(record.dsh) ? record.dsh : null
+      const dshProfile = dsh && isObject(dsh.profile) ? dsh.profile : null
       profile = {
         exists: true,
         valid: true,
-        dependency: data?.dependencies?.[PACKAGE_NAME] ?? null,
-        bundleRegistered: Array.isArray(data?.dsh?.profile?.bundles) && data.dsh.profile.bundles.includes(PACKAGE_NAME),
+        dependency: typeof dependency === 'string' ? dependency : null,
+        bundleRegistered: !!dshProfile && Array.isArray(dshProfile.bundles) && dshProfile.bundles.includes(PACKAGE_NAME),
       }
     }
   } catch {
@@ -1620,16 +1931,16 @@ export async function getStatus(options: ScopeOptions = {}): Promise<any> {
   const mcpUrl = readMcpServerUrl(configText, scope.mcpName)
 
   // Endpoint + liveness (token/url are never part of the report).
-  const endpoint: any = { file: scope.endpointFile, exists: false, valid: false, port: null, pidAlive: false, portOpen: false, reachable: false, error: undefined }
+  const endpoint: StatusEndpoint = { file: scope.endpointFile, exists: false, valid: false, port: null, pidAlive: false, portOpen: false, reachable: false, error: undefined }
   let endpointInfo: EndpointInfo | null = null
   try {
     const raw = await readRegularText(scope.endpointFile)
     if (raw !== null) {
       endpoint.exists = true
       try {
-        const parsed = JSON.parse(raw)
+        const parsed: JsonValue = JSON.parse(raw)
         if (validEndpoint(parsed)) {
-          endpointInfo = parsed as EndpointInfo
+          endpointInfo = parsed
           endpoint.valid = true
           endpoint.port = parsed.port
           endpoint.pidAlive = isProcessAlive(parsed.pid)
@@ -1644,16 +1955,16 @@ export async function getStatus(options: ScopeOptions = {}): Promise<any> {
         endpoint.valid = false
       }
     }
-  } catch (error: any) {
+  } catch (error) {
     endpoint.error = safeMessage(error)
   }
 
-  const hooks: any = { dir: paths.hooksDir, configured: false, installed: false, active: false, runtimeExists: false, wrapperExists: await pathExists(join(paths.hooksDir, WRAPPER_NAME)) }
+  const hooks: StatusHooks = { dir: paths.hooksDir, configured: false, installed: false, active: false, runtimeExists: false, wrapperExists: await pathExists(join(paths.hooksDir, WRAPPER_NAME)) }
   try {
     const hooksRaw = await readRegularText(paths.hooksFile)
     const data = parseHooksData(hooksRaw)
     let configuredHandlers = 0
-    for (const event of Object.keys(data.hooks ?? {})) {
+    for (const event of Object.keys(data.hooks)) {
       const groups = data.hooks[event]
       if (!Array.isArray(groups)) continue
       for (const group of groups) {
@@ -1676,11 +1987,11 @@ export async function getStatus(options: ScopeOptions = {}): Promise<any> {
         } else {
           hooks.expectedRuntime = plan.runtimePath
         }
-      } catch (error: any) {
+      } catch (error) {
         hooks.error = safeMessage(error)
       }
     }
-  } catch (error: any) {
+  } catch (error) {
     hooks.error = safeMessage(error)
   }
 
@@ -1724,11 +2035,29 @@ function targetDirForPlan(scope: ResolvedScope): string {
 // Doctor
 // ---------------------------------------------------------------------------
 
-export async function doctor(options: ScopeOptions = {}): Promise<any> {
+export interface DoctorCheck {
+  name: string
+  ok: boolean | 'warn'
+  detail: string
+}
+
+export interface DoctorReport {
+  ok: boolean
+  healthy: boolean
+  checks: DoctorCheck[]
+  failed: number
+  warnings: number
+  installed: boolean
+  profile: string
+  dshHome: string
+  codexHome: string
+}
+
+export async function doctor(options: ScopeOptions = {}): Promise<DoctorReport> {
   const scope = resolveScope(options)
   const paths = scopePaths(scope)
   const status = await getStatus(options)
-  const checks: Array<{ name: string; ok: boolean | 'warn'; detail: string }> = []
+  const checks: DoctorCheck[] = []
   const add = (name: string, ok: boolean | 'warn', detail: string) => checks.push({ name, ok, detail })
 
   const nodeMajor = Number(process.versions.node.split('.')[0])
@@ -1757,7 +2086,8 @@ export async function doctor(options: ScopeOptions = {}): Promise<any> {
   // Dependencies of the installed payload must resolve (offline copy).
   let missingDeps: string[] = []
   try {
-    const manifest = JSON.parse((await readRegularText(join(scope.targetDir, 'package.json'))) ?? '')
+    const manifest = await manifestAt(scope.targetDir)
+    if (!manifest) throw new Error('unreadable payload manifest')
     for (const dep of Object.keys(manifest.dependencies ?? {})) {
       if (!(await pathExists(join(scope.targetDir, 'node_modules', dep, 'package.json')))) missingDeps.push(dep)
     }
@@ -1798,46 +2128,66 @@ export async function doctor(options: ScopeOptions = {}): Promise<any> {
 // Uninstall
 // ---------------------------------------------------------------------------
 
-export async function uninstall(options: InstallOptions = {}): Promise<any> {
+export interface UninstallReport {
+  removed: boolean
+  package: string
+  profile: string
+  dshHome: string
+  codexHome: string
+  targetDir: string
+  backupDir: string
+  warnings: string[]
+  payloadRemoved: boolean
+  profileDependencyRemoved: boolean
+  bundleEntryRemoved: boolean
+  cordisRowRemoved: boolean
+  mcpRemoved: boolean
+  hooksRemoved: number
+  endpointRemoved: boolean
+  message: string
+}
+
+export async function uninstall(options: InstallOptions = {}): Promise<UninstallReport> {
   const scope = resolveScope(options)
   const paths = scopePaths(scope)
   const force = options.force === true
   const warnings: string[] = []
   const state = await readInstallState(paths.installState)
-  const mcpName = scope.mcpName || (state?.mcpName as string) || DEFAULT_MCP_NAME
+  const savedMcpName = state?.mcpName
+  const mcpName = scope.mcpName || (typeof savedMcpName === 'string' && savedMcpName ? savedMcpName : '') || DEFAULT_MCP_NAME
 
-  let profileState: { raw: Buffer | null; data: any }
+  let profileState: { raw: Buffer | null; data: ProfileData }
   try {
     profileState = await readProfileForEdit(paths.profilePackage)
   } catch (error) {
     profileState = { raw: null, data: { dependencies: {}, dsh: { profile: { bundles: [] } } } }
     warnings.push(`profile package.json unreadable: ${safeMessage(error)}`)
   }
-  const depVersion = profileState.data?.dependencies?.[PACKAGE_NAME] ?? null
-  const bundleRegistered = Array.isArray(profileState.data?.dsh?.profile?.bundles) && profileState.data.dsh.profile.bundles.includes(PACKAGE_NAME)
+  const depVersion = profileState.data.dependencies[PACKAGE_NAME] ?? null
+  const bundleRegistered = Array.isArray(profileState.data.dsh.profile.bundles) && profileState.data.dsh.profile.bundles.includes(PACKAGE_NAME)
   const cordisRaw = (await readRegularText(paths.cordisPatch).catch(() => null)) ?? ''
   const row = readCordisRow(cordisRaw, ROW_ID)
   const targetExists = await pathExists(scope.targetDir)
-  let endpointExisting: any = null
+  let endpointExisting: EndpointInfo | null = null
   try {
     const raw = await readRegularText(scope.endpointFile)
     if (raw) {
-      const parsed = JSON.parse(raw)
+      const parsed: JsonValue = JSON.parse(raw)
       if (validEndpoint(parsed)) endpointExisting = parsed
     }
   } catch {}
   const endpointLive = endpointExisting ? ((isProcessAlive(endpointExisting.pid) && (await probePort(endpointExisting.port))) || (await pingEndpoint(endpointExisting, 800)).ok) : false
   if (endpointLive && !force) {
-    throw new Error(`the bridge still appears to be running (port ${endpointExisting.port}). Stop DSH Desktop first, then re-run uninstall (or pass --force).`)
+    throw new Error(`the bridge still appears to be running (port ${endpointExisting?.port ?? ''}). Stop DSH Desktop first, then re-run uninstall (or pass --force).`)
   }
 
   const installedAnything = targetExists || depVersion !== null || bundleRegistered || row.found
   const backup = await newBackupSession(scope, 'uninstall')
-  const report: any = {
+  const report: UninstallReport = {
     removed: false, package: PACKAGE_NAME, profile: scope.profile, dshHome: scope.dshHome, codexHome: scope.codexHome,
     targetDir: scope.targetDir, backupDir: backup.dir, warnings,
     payloadRemoved: false, profileDependencyRemoved: false, bundleEntryRemoved: false, cordisRowRemoved: false,
-    mcpRemoved: false, hooksRemoved: 0, endpointRemoved: false,
+    mcpRemoved: false, hooksRemoved: 0, endpointRemoved: false, message: '',
   }
   if (!installedAnything && !(await pathExists(scope.endpointFile))) {
     report.removed = false
@@ -1893,13 +2243,12 @@ export async function uninstall(options: InstallOptions = {}): Promise<any> {
 
     // 4. Profile dependency + bundle.
     if (profileState.raw !== null) {
-      ensureProfileShape(profileState.data)
       if (Object.prototype.hasOwnProperty.call(profileState.data.dependencies, PACKAGE_NAME)) {
         delete profileState.data.dependencies[PACKAGE_NAME]
         report.profileDependencyRemoved = true
       }
       const bundles = profileState.data.dsh.profile.bundles
-      const filtered = bundles.filter((name: any) => name !== PACKAGE_NAME)
+      const filtered = bundles.filter((name) => name !== PACKAGE_NAME)
       if (filtered.length !== bundles.length) {
         profileState.data.dsh.profile.bundles = filtered
         report.bundleEntryRemoved = true
@@ -1917,19 +2266,23 @@ export async function uninstall(options: InstallOptions = {}): Promise<any> {
 
     // 6. Endpoint + install marker. Workers/preferences, backups and legacy bridge data are preserved.
     if (await pathExists(scope.endpointFile)) {
-      await unlink(scope.endpointFile).catch((error: any) => { if (error?.code !== 'ENOENT') throw error })
+      try {
+        await unlink(scope.endpointFile)
+      } catch (error) {
+        if (!isErrorWithCode(error) || error.code !== 'ENOENT') throw error
+      }
       report.endpointRemoved = true
     }
     await unlink(paths.installState).catch(() => {})
     report.removed = true
     report.message = 'uninstalled; backups and workers history were kept'
     return report
-  } catch (error: any) {
+  } catch (error) {
     let rollbackNote = ''
     try {
       await backup.rollback()
       rollbackNote = `; changes rolled back (backup kept at ${backup.dir})`
-    } catch (rollbackError: any) {
+    } catch (rollbackError) {
       rollbackNote = `; rollback was incomplete (backup at ${backup.dir}): ${safeMessage(rollbackError)}`
     }
     throw new Error(`uninstall failed: ${safeMessage(error)}${rollbackNote}`)
@@ -1940,7 +2293,11 @@ export async function uninstall(options: InstallOptions = {}): Promise<any> {
 // Catalog helpers for CLI
 // ---------------------------------------------------------------------------
 
-export function toolSummary(tool: any): string {
+export interface ToolSummaryInput {
+  description?: string | null
+}
+
+export function toolSummary(tool: ToolSummaryInput | null | undefined): string {
   return firstLine(tool?.description, 110)
 }
 

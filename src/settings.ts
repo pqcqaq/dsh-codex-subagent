@@ -1,11 +1,21 @@
-// @ts-nocheck
-// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
+// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti).
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { MAX_BLOCKING_SECONDS, MAX_RESULT_CHARS, MAX_WAIT_SECONDS } from './constants.js'
 import Schema from '@deepseek-ai/schemastery'
+import type {
+  BridgeSettings,
+  ModelCandidate,
+  OrchestrationMode,
+  PreferencesInput,
+  PriceRates,
+  RouteCandidateInput,
+  RouteInput,
+  RouteStrategy,
+} from './types.js'
+import { isJsonObject, type JsonValue } from './utils.js'
 
-export const DEFAULTS = {
+export const DEFAULTS: BridgeSettings = {
   enabled: true,
   dashboard: false,
   orchestrator: {},
@@ -34,17 +44,165 @@ export const DEFAULTS = {
   approvalTimeoutSeconds: 600,
 }
 
-/** Validate bridge configuration and apply defaults. */
+/** True for one of the four orchestration modes accepted by configuration. */
+export function isOrchestrationMode(value: JsonValue | undefined): value is OrchestrationMode {
+  return value === 'auto' || value === 'off' || value === 'manual' || value === 'strict'
+}
 
-export function resolveSettings(config) {
-  const merged = { ...DEFAULTS }
-  for (const [key, value] of Object.entries(config ?? {})) {
+/**
+ * Validate a route candidate from JSON configuration.
+ *
+ * A candidate is either a bare model id or `{ model, reasoningEffort? }`.
+ * Configuration that does not match the candidate shape is ignored by the
+ * settings normaliser (it is rejected later when the route is actually used).
+ */
+function toModelCandidate(value: JsonValue): ModelCandidate | undefined {
+  if (typeof value === 'string') return value.trim() === '' ? undefined : { model: value }
+  if (!isJsonObject(value)) return undefined
+  if (typeof value.model !== 'string' || value.model.trim() === '') return undefined
+  const reasoningEffort = value.reasoningEffort
+  if (reasoningEffort !== undefined && typeof reasoningEffort !== 'string') return undefined
+  return { model: value.model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) }
+}
+
+function toRouteCandidateInput(value: JsonValue): RouteCandidateInput | undefined {
+  if (typeof value === 'string') return value.trim() === '' ? undefined : value
+  return toModelCandidate(value)
+}
+
+function toRouteStrategy(value: JsonValue | undefined): RouteStrategy | undefined {
+  return value === 'random' || value === 'round_robin' ? value : undefined
+}
+
+/**
+ * Validate one route from JSON configuration and rebuild it as a
+ * `RouteInput`. Arrays are shorthand for `{ pool: [...] }`; objects may hold
+ * a candidate pool, a fallback pool and a strategy. Returns `undefined` for
+ * values that do not conform so a malformed leg never reaches the router.
+ */
+function toRouteInput(value: JsonValue): RouteInput | undefined {
+  if (typeof value === 'string') return value.trim() === '' ? undefined : value
+  if (Array.isArray(value)) {
+    const pool: RouteCandidateInput[] = []
+    for (const entry of value) {
+      const candidate = toRouteCandidateInput(entry)
+      if (candidate === undefined) return undefined
+      pool.push(candidate)
+    }
+    return pool.length === 0 || pool.length > 32 ? undefined : pool
+  }
+  if (!isJsonObject(value)) return undefined
+  const rawPool = value.pool ?? [value]
+  if (!Array.isArray(rawPool) || rawPool.length === 0 || rawPool.length > 32) return undefined
+  const pool: RouteCandidateInput[] = []
+  for (const entry of rawPool) {
+    const candidate = toRouteCandidateInput(entry)
+    if (candidate === undefined) return undefined
+    pool.push(candidate)
+  }
+  const rawFallback = value.fallback ?? []
+  if (!Array.isArray(rawFallback) || rawFallback.length > 32) return undefined
+  const fallback: RouteCandidateInput[] = []
+  for (const entry of rawFallback) {
+    const candidate = toRouteCandidateInput(entry)
+    if (candidate === undefined) return undefined
+    fallback.push(candidate)
+  }
+  const strategy = toRouteStrategy(value.strategy)
+  return {
+    pool,
+    ...(fallback.length === 0 ? {} : { fallback }),
+    ...(strategy === undefined ? {} : { strategy }),
+  }
+}
+
+/** Validate a `{ routeName: route }` map from configuration. */
+function toRouteMap(value: JsonValue): Record<string, RouteInput> {
+  const routes: Record<string, RouteInput> = {}
+  if (!isJsonObject(value)) return routes
+  for (const [name, entry] of Object.entries(value)) {
+    const route = toRouteInput(entry)
+    if (route !== undefined) routes[name] = route
+  }
+  return routes
+}
+
+/** Validate a `{ directory: { routeName: route } }` map from configuration. */
+function toProjectRoutes(value: JsonValue): Record<string, Record<string, RouteInput>> {
+  const routes: Record<string, Record<string, RouteInput>> = {}
+  if (!isJsonObject(value)) return routes
+  for (const [directory, entries] of Object.entries(value)) {
+    if (!isJsonObject(entries)) continue
+    routes[directory] = toRouteMap(entries)
+  }
+  return routes
+}
+
+/** Validate a `{ modelKey: rates }` map from configuration. */
+function toPriceMap(value: JsonValue): Record<string, PriceRates> {
+  const prices: Record<string, PriceRates> = {}
+  if (!isJsonObject(value)) return prices
+  for (const [model, entry] of Object.entries(value)) {
+    if (!isJsonObject(entry)) continue
+    const { input, output, cacheRead, cacheWrite } = entry
+    if (input !== undefined && typeof input !== 'number') continue
+    if (output !== undefined && typeof output !== 'number') continue
+    if (cacheRead !== undefined && typeof cacheRead !== 'number') continue
+    if (cacheWrite !== undefined && typeof cacheWrite !== 'number') continue
+    prices[model] = {
+      ...(input === undefined ? {} : { input }),
+      ...(output === undefined ? {} : { output }),
+      ...(cacheRead === undefined ? {} : { cacheRead }),
+      ...(cacheWrite === undefined ? {} : { cacheWrite }),
+    }
+  }
+  return prices
+}
+
+/** Validate the free-form orchestration block from configuration. */
+function toPreferences(value: JsonValue): Partial<PreferencesInput> {
+  const preferences: Partial<PreferencesInput> = {}
+  if (!isJsonObject(value)) return preferences
+  const { mode, planner, executor, routes, concurrency, maxRevisions, independentReview, escalate, compactTools } = value
+  if (mode !== undefined && mode !== null) {
+    if (!isOrchestrationMode(mode)) throw new Error('Invalid orchestration mode')
+    preferences.mode = mode
+  }
+  if (planner !== undefined) {
+    if (planner === 'caller') preferences.planner = 'caller'
+    else {
+      const candidate = toRouteCandidateInput(planner)
+      if (candidate !== undefined) preferences.planner = candidate
+    }
+  }
+  if (executor === null) preferences.executor = null
+  else if (executor !== undefined) {
+    const route = toRouteInput(executor)
+    if (route !== undefined) preferences.executor = route
+  }
+  if (routes !== undefined) preferences.routes = toRouteMap(routes)
+  if (typeof concurrency === 'number' && Number.isFinite(concurrency)) preferences.concurrency = concurrency
+  if (typeof maxRevisions === 'number' && Number.isFinite(maxRevisions)) preferences.maxRevisions = maxRevisions
+  if (typeof independentReview === 'boolean') preferences.independentReview = independentReview
+  if (typeof escalate === 'boolean') preferences.escalate = escalate
+  if (typeof compactTools === 'boolean') preferences.compactTools = compactTools
+  return preferences
+}
+
+/** Validate bridge configuration and apply defaults. */
+export function resolveSettings(config: JsonValue | undefined): BridgeSettings {
+  const merged: BridgeSettings = { ...DEFAULTS }
+  const entries: [string, JsonValue][] = isJsonObject(config) ? Object.entries(config) : []
+  for (const [key, value] of entries) {
     if (key === 'dashboard') merged.dashboard = value === true || value === 'true'
-    if (['orchestrator', 'routes', 'projectRoutes', 'prices'].includes(key) && value && typeof value === 'object' && !Array.isArray(value)) merged[key] = value
-    if (key === 'currency' && /^[A-Z]{3}$/.test(value)) merged.currency = value
+    if (key === 'orchestrator' && value !== null && typeof value === 'object' && !Array.isArray(value)) merged.orchestrator = toPreferences(value)
+    if (key === 'routes' && value !== null && typeof value === 'object' && !Array.isArray(value)) merged.routes = toRouteMap(value)
+    if (key === 'projectRoutes' && value !== null && typeof value === 'object' && !Array.isArray(value)) merged.projectRoutes = toProjectRoutes(value)
+    if (key === 'prices' && value !== null && typeof value === 'object' && !Array.isArray(value)) merged.prices = toPriceMap(value)
+    if (key === 'currency' && typeof value === 'string' && /^[A-Z]{3}$/.test(value)) merged.currency = value
     if (key === 'worktreeRoot' && typeof value === 'string' && value) merged.worktreeRoot = expandHome(value)
-    if (['dailyBudget', 'taskBudget'].includes(key) && value != null) {
-      if (!Number.isFinite(value) || value < 0) throw new Error(key + ' must be a nonnegative amount')
+    if ((key === 'dailyBudget' || key === 'taskBudget') && value != null) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(key + ' must be a nonnegative amount')
       merged[key] = value
     }
     if (key === 'port') {
@@ -111,7 +269,8 @@ export function resolveSettings(config) {
       if (Number.isFinite(seconds) && seconds > 0) merged.taskTimeoutSeconds = Math.min(MAX_BLOCKING_SECONDS, seconds)
     }
   }
-  if (merged.orchestrator.mode != null && !['auto', 'off', 'manual', 'strict'].includes(merged.orchestrator.mode)) throw new Error('Invalid orchestration mode')
+  const mode: JsonValue | undefined = merged.orchestrator.mode
+  if (mode != null && !isOrchestrationMode(mode)) throw new Error('Invalid orchestration mode')
   return merged
 }
 
@@ -121,7 +280,7 @@ export function resolveSettings(config) {
  * @returns the absolute path.
  */
 
-export function expandHome(path) {
+export function expandHome(path: string): string {
   if (path === '~') return homedir()
   if (path.startsWith('~/')) return join(homedir(), path.slice(2))
   return path

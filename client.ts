@@ -1,28 +1,185 @@
-// @ts-nocheck
 // Native DSH client entry. This file deliberately uses React.createElement (no
 // JSX/bundler) because DSH loads the compiled module directly in its webview.
+export {}
+
+type Strategy = 'round_robin' | 'random'
+interface Candidate { model: string; reasoningEffort?: string }
+interface RouteValue { pool: Candidate[]; fallback: Candidate[]; strategy: Strategy }
+interface RoutePayload { pool: Candidate[]; fallback: Candidate[]; strategy: Strategy }
+interface CatalogEffort { id: string; name?: string }
+interface CatalogModel {
+  key: string
+  provider: string
+  providerName?: string
+  id: string
+  name?: string
+  defaultEffort?: string
+  efforts?: CatalogEffort[]
+}
+interface CatalogOption { id: string; zh?: string; en?: string }
+interface ModelCatalog {
+  models?: CatalogModel[]
+  routeTypes?: CatalogOption[]
+  strategies?: CatalogOption[]
+  modes?: CatalogOption[]
+  currencies?: string[]
+  warnings?: object[]
+  revisions?: number[]
+  concurrency?: number[]
+}
+interface SnapshotRoute { pool?: Array<string | Candidate>; fallback?: Array<string | Candidate>; strategy?: string }
+interface SnapshotPreferences {
+  mode?: string
+  planner?: string | Candidate
+  executor?: SnapshotRoute | null
+  routes?: Record<string, SnapshotRoute>
+  concurrency?: string | number
+  maxRevisions?: string | number
+  independentReview?: boolean
+  escalate?: boolean
+  compactTools?: boolean
+}
+interface SnapshotAdvanced {
+  port?: string | number
+  maxWorkers?: string | number
+  taskTimeoutSeconds?: string | number
+  approvalTimeoutSeconds?: string | number
+  readWaitSeconds?: string | number
+  maxResultChars?: string | number
+  workerTtlMs?: string | number
+  maxHops?: string | number
+  dispatchPerMinute?: string | number
+  dispatchWindowMs?: string | number
+  assumeDefaults?: boolean
+  assumptionPolicy?: string
+  worktreeRoot?: string
+}
+interface SnapshotBudget { currency?: string; dailyBudget?: string | number | null; taskBudget?: string | number | null }
+interface SettingsSnapshot {
+  ok?: boolean
+  error?: string
+  revision?: string
+  effective?: { enabled?: boolean; dashboard?: boolean; approvals?: boolean }
+  preferences?: SnapshotPreferences
+  advanced?: SnapshotAdvanced
+  budget?: SnapshotBudget
+  catalog?: ModelCatalog
+}
+interface Preferences {
+  mode: string
+  planner: 'caller' | Candidate
+  executor: RouteValue | null
+  routes: Record<string, RouteValue>
+  concurrency: string
+  maxRevisions: string
+  independentReview: boolean
+  escalate: boolean
+  compactTools: boolean
+}
+interface BudgetDraft { currency: string; dailyBudget: string; taskBudget: string }
+interface AdvancedDraft {
+  port: string
+  maxWorkers: string
+  taskTimeoutSeconds: string
+  approvalTimeoutSeconds: string
+  readWaitSeconds: string
+  maxResultChars: string
+  workerTtlMs: string
+  maxHops: string
+  dispatchPerMinute: string
+  dispatchWindowMs: string
+  assumeDefaults: boolean
+  assumptionPolicy: string
+  worktreeRoot: string
+}
+interface Draft {
+  enabled: boolean
+  dashboard: boolean
+  approvals: boolean
+  preferences: Preferences
+  budget: BudgetDraft
+  advanced: AdvancedDraft
+}
+interface OrchestratorChange {
+  mode: string
+  planner: 'caller' | Candidate
+  executor?: RoutePayload
+  routes: Record<string, RoutePayload>
+  concurrency: number
+  maxRevisions: number
+  independentReview: boolean
+  escalate: boolean
+  compactTools: boolean
+}
+type ChangeValue = string | number | boolean | null | undefined | OrchestratorChange
+type Changes = Record<string, ChangeValue>
+type NumericAdvancedKey =
+  | 'port' | 'maxWorkers' | 'taskTimeoutSeconds' | 'approvalTimeoutSeconds'
+  | 'readWaitSeconds' | 'maxResultChars' | 'workerTtlMs' | 'maxHops'
+  | 'dispatchPerMinute' | 'dispatchWindowMs'
+
+interface EventTargetValue { value: string; checked: boolean }
+interface InputEventLike { target: EventTargetValue }
+interface KeyboardEventLike { key: string; ctrlKey: boolean; metaKey: boolean; preventDefault(): void }
+type Handler = (event: InputEventLike) => void
+type PropValue = string | number | boolean | null | undefined | Handler | object | PropValue[]
+type Props = { [key: string]: PropValue }
+interface ReactElementValue { readonly __reactElement?: never }
+type ReactNode = ReactElementValue | string | number | boolean | null | undefined | ReactNode[]
+type ComponentFunction<P> = (props: P) => ReactNode
+type ElementType = string | ComponentFunction<never>
+interface HFactory {
+  (type: string, props?: Props | null, ...children: ReactNode[]): ReactNode
+  <P>(type: ComponentFunction<P>, props: P, ...children: ReactNode[]): ReactNode
+  (type: ElementType, props: Props | null, ...children: ReactNode[]): ReactNode
+}
+type StateUpdate<S> = S | ((previous: S) => S)
+type HookDependency = object | string | number | boolean | null | undefined
+interface RefValue<T> { current: T }
+interface ReactRuntime {
+  createElement(type: ElementType, props: Props | null, ...children: ReactNode[]): ReactNode
+  useState<S>(initial: S | (() => S)): [S, (next: StateUpdate<S>) => void]
+  useEffect(effect: () => void | (() => void), dependencies?: readonly HookDependency[]): void
+  useRef<T>(initial: T): RefValue<T>
+  useCallback<T>(callback: T, dependencies?: readonly HookDependency[]): T
+  Fragment: ElementType
+}
+interface SlotsRegistry {
+  inject(name: string, callback: () => void): void
+  register(options: { name: string; id: string; order?: number; label?: () => string }, component: ElementType): () => void
+}
+interface ClientContext { slots: SlotsRegistry }
+interface ClientModule { inject: string[]; apply(context: ClientContext): void }
+
+declare global {
+  interface Window {
+    __ModuleLoader__: { load(definition: { id: string; factory: (require: (id: string) => ReactRuntime) => ClientModule }): void }
+  }
+}
+
 window.__ModuleLoader__.load({
   id: 'dsh-codex-subagent',
-  factory(require) {
+  factory(require): ClientModule {
     const React = require('react')
-    const h = React.createElement
+    const h = React.createElement as HFactory
     const { useState, useEffect, useRef, useCallback } = React
 
     const isZh = () => (document.documentElement.lang || navigator.language || '').toLowerCase().startsWith('zh')
-    const clone = value => JSON.parse(JSON.stringify(value))
-    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+    const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+    const sleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
     const endpoint = 'api/codex-subagent/settings'
 
-    function Entry() {
+    function Entry(): ReactNode {
       const [visible, show] = useState(false)
       useEffect(() => {
         const controller = new AbortController()
-        let retry
-        const probe = async attempt => {
+        let retry: ReturnType<typeof setTimeout> | undefined
+        const probe = async (attempt: number): Promise<void> => {
           try {
             const response = await fetch('api/codex-subagent?asset=probe', { signal: controller.signal })
             if (response.ok) {
-              show((await response.json()).enabled === true)
+              const probeResult: { enabled?: boolean } = await response.json()
+              show(probeResult.enabled === true)
               return
             }
             if (![404, 503].includes(response.status)) return
@@ -162,22 +319,22 @@ textarea.dcs-input{resize:vertical;min-height:72px}
     // intentionally plain, serialisable state and keeps numeric inputs as text
     // until save.
     // ---------------------------------------------------------------------
-    function routeOf(route) {
+    function routeOf(route: SnapshotRoute | null | undefined): RouteValue | null {
       if (!route) return null
       return {
-        pool: (route.pool || []).map(candidateOf).filter(Boolean),
-        fallback: (route.fallback || []).map(candidateOf).filter(Boolean),
+        pool: (route.pool || []).map(candidateOf).filter((value): value is Candidate => value !== null),
+        fallback: (route.fallback || []).map(candidateOf).filter((value): value is Candidate => value !== null),
         strategy: route.strategy === 'random' ? 'random' : 'round_robin',
       }
     }
-    function candidateOf(value) {
+    function candidateOf(value: string | Candidate | null | undefined): Candidate | null {
       if (typeof value === 'string') return { model: value }
       if (!value || !value.model) return null
       return { model: value.model, ...(value.reasoningEffort ? { reasoningEffort: value.reasoningEffort } : {}) }
     }
-    function toDraft(snapshot) {
-      const p = snapshot.preferences || {}
-      const routes = {}
+    function toDraft(snapshot: SettingsSnapshot): Draft {
+      const p: SnapshotPreferences = snapshot.preferences || {}
+      const routes: Record<string, RouteValue> = {}
       for (const [key, route] of Object.entries(p.routes || {})) {
         const value = routeOf(route)
         if (value) routes[key] = value
@@ -222,28 +379,30 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       }
     }
 
-    function candidatePayload(c) {
-      const out = { model: String(c.model || '').trim() }
+    function candidatePayload(c: Candidate): Candidate {
+      const out: Candidate = { model: String(c.model || '').trim() }
       if (c.reasoningEffort) out.reasoningEffort = c.reasoningEffort
       return out
     }
-    function routePayload(route) {
-      const pool = (route?.pool || []).filter(c => c && c.model)
-      const fallback = (route?.fallback || []).filter(c => c && c.model)
+    function routePayload(route: RouteValue | null | undefined): RoutePayload {
+      const pool = (route?.pool || []).filter((c): c is Candidate => Boolean(c && c.model))
+      const fallback = (route?.fallback || []).filter((c): c is Candidate => Boolean(c && c.model))
       return {
         pool: pool.map(candidatePayload),
         fallback: fallback.map(candidatePayload),
         strategy: route?.strategy === 'random' ? 'random' : 'round_robin',
       }
     }
-    function makeChanges(base, draft, zh) {
-      const changes = {}
-      for (const key of ['enabled', 'dashboard', 'approvals']) if (base[key] !== draft[key]) changes[key] = draft[key]
+    function makeChanges(base: Draft, draft: Draft, zh: boolean): Changes {
+      const changes: Changes = {}
+      if (base.enabled !== draft.enabled) changes.enabled = draft.enabled
+      if (base.dashboard !== draft.dashboard) changes.dashboard = draft.dashboard
+      if (base.approvals !== draft.approvals) changes.approvals = draft.approvals
       const p = draft.preferences
       const bp = base.preferences
       if (JSON.stringify(p) !== JSON.stringify(bp)) {
         const mode = p.mode
-        const routes = {}
+        const routes: Record<string, RoutePayload> = {}
         let problem = ''
         for (const [key, route] of Object.entries(p.routes || {})) {
           if (!route.pool || !route.pool.length || route.pool.some(c => !c || !c.model)) {
@@ -273,20 +432,22 @@ textarea.dcs-input{resize:vertical;min-height:72px}
         }
       }
       if (base.budget.currency !== draft.budget.currency) changes.currency = draft.budget.currency
-      for (const key of ['dailyBudget', 'taskBudget']) {
+      for (const key of ['dailyBudget', 'taskBudget'] as const) {
         if (base.budget[key] !== draft.budget[key]) changes[key] = draft.budget[key] === '' ? null : Number(draft.budget[key])
       }
-      for (const key of Object.keys(draft.advanced)) {
+      for (const key of Object.keys(draft.advanced) as Array<keyof AdvancedDraft>) {
         if (JSON.stringify(base.advanced[key]) === JSON.stringify(draft.advanced[key])) continue
         if (key === 'worktreeRoot') continue
-        changes[key] = key === 'assumeDefaults' ? draft.advanced[key] === true : key === 'assumptionPolicy' ? String(draft.advanced[key] ?? '') : Number(draft.advanced[key])
+        changes[key] = key === 'assumeDefaults'
+          ? draft.advanced.assumeDefaults
+          : key === 'assumptionPolicy' ? draft.advanced.assumptionPolicy : Number(draft.advanced[key])
       }
       return changes
     }
 
-    function friendlyError(error, zh) {
-      if (error?.name === 'AbortError') return ''
-      const text = String(error?.message || error || '')
+    function friendlyError(error: Error | string | null | undefined, zh: boolean): string {
+      if (typeof error === 'object' && error !== null && error.name === 'AbortError') return ''
+      const text = typeof error === 'string' ? error : String(error?.message || '')
       if (!text) return zh ? '请求没有完成，请重试。' : 'The request did not complete. Try again.'
       if (/Failed to fetch|NetworkError|Load failed/i.test(text))
         return zh ? '无法连接 DSH。若刚安装或更新插件，请完全退出并重新打开 DSH 后再试。' : 'Could not reach DSH. If the plugin was just installed or updated, fully restart DSH and try again.'
@@ -296,7 +457,12 @@ textarea.dcs-input{resize:vertical;min-height:72px}
     // ---------------------------------------------------------------------
     // Small accessible primitives.
     // ---------------------------------------------------------------------
-    function Switch({ checked, onChange, label, disabled }) {
+    function Switch({ checked, onChange, label, disabled }: {
+      checked: boolean
+      onChange: (value: boolean) => void
+      label: string
+      disabled?: boolean
+    }): ReactNode {
       return h('button', {
         type: 'button', role: 'switch', 'aria-checked': checked === true, 'aria-label': label,
         className: 'dcs-switch' + (checked ? ' is-on' : ''), disabled: disabled === true,
@@ -304,7 +470,13 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       }, h('span', { className: 'dcs-knob' }))
     }
 
-    function ToggleRow({ title, desc, checked, onChange, disabled }) {
+    function ToggleRow({ title, desc, checked, onChange, disabled }: {
+      title: string
+      desc?: string
+      checked: boolean
+      onChange: (value: boolean) => void
+      disabled?: boolean
+    }): ReactNode {
       return h('div', { className: 'dcs-row' },
         h('div', { className: 'dcs-row-text' },
           h('div', { className: 'dcs-row-title' }, title),
@@ -314,7 +486,12 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       )
     }
 
-    function Card({ index, title, desc, children }) {
+    function Card({ index, title, desc, children }: {
+      index: string
+      title: string
+      desc?: string
+      children?: ReactNode
+    }): ReactNode {
       return h('section', { className: 'dcs-card' },
         h('div', { className: 'dcs-card-head' },
           h('span', { className: 'dcs-card-kicker' }, index),
@@ -325,17 +502,31 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       )
     }
 
-    function Select({ value, onChange, disabled, children, ariaLabel }) {
+    function Select({ value, onChange, disabled, children, ariaLabel }: {
+      value?: string | number
+      onChange: (value: string) => void
+      disabled?: boolean
+      children?: ReactNode
+      ariaLabel?: string
+    }): ReactNode {
       return h('select', {
         className: 'dcs-input', value: value ?? '', disabled: disabled === true,
-        onChange: event => onChange(event.target.value), 'aria-label': ariaLabel,
+        onChange: (event: InputEventLike) => onChange(event.target.value), 'aria-label': ariaLabel,
       }, children)
     }
 
-    function EffortSelect({ model, value, onChange, catalog, disabled, zh }) {
+    function EffortSelect({ model, value, onChange, catalog, disabled, zh }: {
+      model: string
+      value: string
+      onChange: (value: string) => void
+      catalog: ModelCatalog
+      disabled?: boolean
+      zh: boolean
+    }): ReactNode {
       const row = (catalog.models || []).find(m => m.key === model)
       const known = row?.efforts || []
-      let options = known.map(e => ({ id: e.id, label: zh && e.name !== e.id ? `${e.name}（${e.id}）` : e.name || e.id }))
+      type EffortOption = { id: string; label: string }
+      let options: EffortOption[] = known.map(e => ({ id: e.id, label: zh && e.name !== e.id ? `${e.name || e.id}（${e.id}）` : e.name || e.id }))
       if (!options.length) return null
       if (value && !options.some(e => e.id === value)) options = [{ id: value, label: value }, ...options]
       return h(Select, {
@@ -346,12 +537,19 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       )
     }
 
-    function ModelSelect({ value, onChange, catalog, disabled, zh, ariaLabel }) {
+    function ModelSelect({ value, onChange, catalog, disabled, zh, ariaLabel }: {
+      value: string
+      onChange: (next: Candidate) => void
+      catalog: ModelCatalog
+      disabled?: boolean
+      zh: boolean
+      ariaLabel?: string
+    }): ReactNode {
       const models = catalog.models || []
-      const groups = new Map()
+      const groups = new Map<string, { name: string; items: CatalogModel[] }>()
       for (const m of models) {
         if (!groups.has(m.provider)) groups.set(m.provider, { name: m.providerName || m.provider, items: [] })
-        groups.get(m.provider).items.push(m)
+        groups.get(m.provider)?.items.push(m)
       }
       const known = models.some(m => m.key === value)
       return h(Select, {
@@ -371,12 +569,21 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       )
     }
 
-    function CandidateRow({ candidate, onChange, onRemove, catalog, disabled, zh, removable, single }) {
+    function CandidateRow({ candidate, onChange, onRemove, catalog, disabled, zh, removable, single }: {
+      candidate?: Candidate | null
+      onChange: (next: Candidate) => void
+      onRemove: () => void
+      catalog: ModelCatalog
+      disabled?: boolean
+      zh: boolean
+      removable?: boolean
+      single?: boolean
+    }): ReactNode {
       const model = candidate?.model || ''
       const row = (catalog.models || []).find(m => m.key === model)
-      const showEffort = row ? row.efforts.length > 0 || Boolean(candidate?.reasoningEffort) : Boolean(candidate?.reasoningEffort)
-      const changeEffort = effort => {
-        const next = { ...(candidate || { model: '' }) }
+      const showEffort = row ? (row.efforts?.length || 0) > 0 || Boolean(candidate?.reasoningEffort) : Boolean(candidate?.reasoningEffort)
+      const changeEffort = (effort: string): void => {
+        const next: Candidate = { ...(candidate || { model: '' }) }
         if (effort) next.reasoningEffort = effort
         else delete next.reasoningEffort
         onChange(next)
@@ -399,18 +606,26 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       )
     }
 
-    function RouteEditor({ value, onChange, catalog, disabled, zh, compact }) {
-      const route = value || { pool: [], fallback: [], strategy: 'round_robin' }
-      const update = modifier => {
+    function RouteEditor({ value, onChange, catalog, disabled, zh, compact }: {
+      value?: RouteValue | null
+      onChange: (next: RouteValue) => void
+      catalog: ModelCatalog
+      disabled?: boolean
+      zh: boolean
+      compact?: boolean
+    }): ReactNode {
+      const route: RouteValue = value || { pool: [], fallback: [], strategy: 'round_robin' }
+      type RouteKey = 'pool' | 'fallback'
+      const update = (modifier: (next: RouteValue) => void): void => {
         const next = clone(route)
         next.pool = next.pool || []
         next.fallback = next.fallback || []
         modifier(next)
         onChange(next)
       }
-      const add = kind => update(next => next[kind].push({ model: '' }))
-      const change = (kind, index, candidate) => update(next => { next[kind][index] = candidate })
-      const remove = (kind, index) => update(next => next[kind].splice(index, 1))
+      const add = (kind: RouteKey): void => update(next => { next[kind].push({ model: '' }) })
+      const change = (kind: RouteKey, index: number, candidate: Candidate): void => update(next => { next[kind][index] = candidate })
+      const remove = (kind: RouteKey, index: number): void => update(next => { next[kind].splice(index, 1) })
       const pool = route.pool || []
       const fallback = route.fallback || []
       return h('div', { className: 'dcs-route' },
@@ -437,7 +652,7 @@ textarea.dcs-input{resize:vertical;min-height:72px}
           h('label', { className: 'dcs-strategy' }, zh ? '主模型池策略' : 'Primary pool strategy',
             h(Select, {
               value: route.strategy || 'round_robin', disabled, zh,
-              onChange: next => update(r => { r.strategy = next }),
+              onChange: next => update(r => { r.strategy = next === 'random' ? 'random' : 'round_robin' }),
             }, (catalog.strategies || []).map(s => h('option', { key: s.id, value: s.id }, zh ? s.zh : s.en))),
           ),
           compact ? h('span', { className: 'dcs-hint', style: { margin: 0 } }, zh ? '全部不可用时可回退到主执行模型。' : 'May fall back to the main executor when nothing here is usable.') : null,
@@ -448,31 +663,31 @@ textarea.dcs-input{resize:vertical;min-height:72px}
     // ---------------------------------------------------------------------
     // The native settings section.
     // ---------------------------------------------------------------------
-    function SettingsPage() {
+    function SettingsPage(): ReactNode {
       const zh = isZh()
-      const t = (a, b) => (zh ? a : b)
-      const [data, setData] = useState(null)
-      const [base, setBase] = useState(null)
-      const [draft, setDraft] = useState(null)
+      const t = (a: string, b?: string): string => (zh ? a : (b ?? a))
+      const [data, setData] = useState<SettingsSnapshot | null>(null)
+      const [base, setBase] = useState<Draft | null>(null)
+      const [draft, setDraft] = useState<Draft | null>(null)
       const [loading, setLoading] = useState(true)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const [refreshing, setRefreshing] = useState(false)
       const aliveRef = useRef(true)
-      const dataRef = useRef(null)
+      const dataRef = useRef<SettingsSnapshot | null>(null)
       dataRef.current = data
 
-      const applySnapshot = useCallback(snapshot => {
+      const applySnapshot = useCallback((snapshot: SettingsSnapshot): void => {
         const nextDraft = toDraft(snapshot)
         setData(snapshot)
         setBase(JSON.parse(JSON.stringify(nextDraft)))
         setDraft(nextDraft)
       }, [])
 
-      const fetchSnapshot = useCallback(async signal => {
+      const fetchSnapshot = useCallback(async (signal?: AbortSignal): Promise<SettingsSnapshot> => {
         const response = await fetch(endpoint, { signal, cache: 'no-store' })
-        let body
+        let body: SettingsSnapshot
         try { body = await response.json() } catch { throw new Error(t('设置服务返回了无法解析的内容（HTTP ' + response.status + '）', 'The settings service returned unreadable data (HTTP ' + response.status + ').')) }
         if (!response.ok || body?.ok !== true) throw new Error(body?.error || ('HTTP ' + response.status))
         return body
@@ -488,29 +703,30 @@ textarea.dcs-input{resize:vertical;min-height:72px}
           setError('')
         }).catch(cause => {
           if (!aliveRef.current || cause?.name === 'AbortError') return
-          setError(friendlyError(cause, zh))
+          setError(friendlyError(cause instanceof Error ? cause : String(cause), zh))
         }).finally(() => { if (aliveRef.current) setLoading(false) })
         return () => { aliveRef.current = false; controller.abort() }
       }, [applySnapshot, fetchSnapshot, zh])
 
-      const dirty = Boolean(base && draft && JSON.stringify(base) !== JSON.stringify(draft))
+      const dirty: boolean = Boolean(base && draft && JSON.stringify(base) !== JSON.stringify(draft))
 
-      const reload = async () => {
+      const reload = async (): Promise<void> => {
         if (dirty && !window.confirm(t('放弃尚未保存的修改并重新读取？', 'Discard unsaved changes and reload?'))) return
         setBusy(true); setRefreshing(true); setError(''); setNotice('')
         try {
           const snapshot = await fetchSnapshot()
           applySnapshot(snapshot)
-        } catch (cause) { setError(friendlyError(cause, zh)) }
+        } catch (cause) { setError(friendlyError(cause instanceof Error ? cause : String(cause), zh)) }
         finally { setBusy(false); setRefreshing(false) }
       }
 
-      const save = async () => {
+      const save = async (): Promise<void> => {
         if (!dirty || busy) return
         setBusy(true); setError(''); setNotice('')
-        let changes
+        let changes: Changes
+        if (!base || !draft) return
         try { changes = makeChanges(base, draft, zh) } catch (cause) {
-          setError(friendlyError(cause, zh)); setBusy(false); return
+          setError(friendlyError(cause instanceof Error ? cause : String(cause), zh)); setBusy(false); return
         }
         if (!Object.keys(changes).length) { setBusy(false); return }
         const previousRevision = data?.revision
@@ -519,13 +735,13 @@ textarea.dcs-input{resize:vertical;min-height:72px}
             method: 'POST', headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ changes, revision: previousRevision }),
           })
-          let body
+          let body: SettingsSnapshot
           try { body = await response.json() } catch { throw new Error('HTTP ' + response.status) }
           if (!response.ok || body?.ok !== true) throw new Error(body?.error || ('HTTP ' + response.status))
           setNotice(t('已保存，正在应用新设置…', 'Saved. Applying the new settings…'))
           // configEditor hot-reloads the plugin. The old instance can finish its
           // response a moment before the new instance's GET route is available.
-          let snapshot = null
+          let snapshot: SettingsSnapshot | null = null
           for (let attempt = 0; attempt < 24; attempt++) {
             if (attempt) await sleep(160 + attempt * 35)
             try {
@@ -538,13 +754,14 @@ textarea.dcs-input{resize:vertical;min-height:72px}
           applySnapshot(snapshot)
           setNotice(t('已保存并生效。', 'Saved and applied.'))
         } catch (cause) {
-          setError(friendlyError(cause, zh))
+          setError(friendlyError(cause instanceof Error ? cause : String(cause), zh))
         } finally { setBusy(false) }
       }
 
       useEffect(() => {
-        const onKey = event => {
-          if ((event.ctrlKey || event.metaKey) && String(event.key).toLowerCase() === 's') {
+        const onKey = (event: KeyboardEvent): void => {
+          const keyEvent: KeyboardEventLike = event
+          if ((keyEvent.ctrlKey || keyEvent.metaKey) && String(keyEvent.key).toLowerCase() === 's') {
             event.preventDefault()
             void save()
           }
@@ -569,24 +786,26 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       const catalog = data.catalog || {}
       const models = catalog.models || []
       const p = draft.preferences
-      const update = modifier => setDraft(previous => {
+      const plannerModel: Candidate | null = p.planner === 'caller' ? null : p.planner
+      const update = (modifier: (next: Draft) => void): void => setDraft(previous => {
+        if (!previous) return previous
         const next = clone(previous)
         modifier(next)
         return next
       })
-      const setPref = (key, value) => update(next => { next.preferences[key] = value })
-      const setAdv = (key, value) => update(next => { next.advanced[key] = value })
-      const setBudget = (key, value) => update(next => { next.budget[key] = value })
+      const setPref = <K extends keyof Preferences>(key: K, value: Preferences[K]): void => update(next => { next.preferences[key] = value })
+      const setAdv = <K extends keyof AdvancedDraft>(key: K, value: AdvancedDraft[K]): void => update(next => { next.advanced[key] = value })
+      const setBudget = <K extends keyof BudgetDraft>(key: K, value: BudgetDraft[K]): void => update(next => { next.budget[key] = value })
       const modeDisabled = p.mode === 'off'
       const routeTypes = [...(catalog.routeTypes || [])]
       for (const key of Object.keys(p.routes || {})) if (!routeTypes.some(x => x.id === key)) routeTypes.push({ id: key, zh: key, en: key })
-      const modeHelp = {
+      const modeHelp: Record<string, string> = {
         auto: t('显式请求和正常交办都可以安排任务。', 'Explicit requests and normal delegation can schedule tasks.'),
         off: t('关闭自动分工，仍可直接使用任务工具。', 'Turn off automatic routing; direct task tools still work.'),
         manual: t('只有明确要求时才安排 DSH 任务。', 'Only schedule DSH work when explicitly requested.'),
         strict: t('更严格地遵循分工规则，不主动扩展。', 'Follow routing rules strictly and do not expand scope.'),
       }
-      const advancedNumberFields = [
+      const advancedNumberFields: Array<[NumericAdvancedKey, string]> = [
         ['maxWorkers', t('并行任务上限', 'Maximum workers')],
         ['taskTimeoutSeconds', t('单任务超时（秒）', 'Task timeout (seconds)')],
         ['approvalTimeoutSeconds', t('审批等待（秒）', 'Approval timeout (seconds)')],
@@ -597,7 +816,7 @@ textarea.dcs-input{resize:vertical;min-height:72px}
         ['dispatchWindowMs', t('限流窗口（毫秒）', 'Rate-limit window (ms)')],
         ['workerTtlMs', t('历史任务保留（毫秒）', 'Worker retention (ms)')],
       ]
-      const currencyLabel = code => {
+      const currencyLabel = (code: string): string => {
         try { return new Intl.DisplayNames([zh ? 'zh-CN' : 'en'], { type: 'currency' }).of(code) || code } catch { return code }
       }
       const modelCount = models.length
@@ -656,12 +875,12 @@ textarea.dcs-input{resize:vertical;min-height:72px}
               onChange: next => setPref('planner', next === '__caller__' ? 'caller' : (() => { const row = models.find(m => m.key === next); return { model: next, ...(row?.defaultEffort ? { reasoningEffort: row.defaultEffort } : {}) } })()),
             },
               h('option', { value: '__caller__' }, t('由 Codex 主持（推荐）', 'Led by Codex (recommended)')),
-              p.planner !== 'caller' && p.planner?.model && !models.some(m => m.key === p.planner.model) ? h('option', { value: p.planner.model }, `${p.planner.model} (${t('当前不可用', 'unavailable')})`) : null,
+              plannerModel?.model && !models.some(m => m.key === plannerModel.model) ? h('option', { value: plannerModel.model }, `${plannerModel.model} (${t('当前不可用', 'unavailable')})`) : null,
               models.map(m => h('option', { key: m.key, value: m.key }, `${t('由模型主持', 'Planner model')} · ${m.providerName || m.provider} / ${m.name || m.id}`)),
             ),
-            p.planner !== 'caller' && p.planner?.model ? h(EffortSelect, {
-              model: p.planner.model, value: p.planner.reasoningEffort || '', catalog, zh,
-              onChange: effort => setPref('planner', effort ? { ...p.planner, reasoningEffort: effort } : { model: p.planner.model }),
+            plannerModel?.model ? h(EffortSelect, {
+              model: plannerModel.model, value: plannerModel.reasoningEffort || '', catalog, zh,
+              onChange: effort => setPref('planner', effort ? { ...plannerModel, reasoningEffort: effort } : { model: plannerModel.model }),
             }) : null,
           ),
           h('p', { className: 'dcs-hint' }, t('Codex 主持时由它拆解并分派工作；也可以指定一个 DSH 模型主持。', 'Let Codex break down and assign the work, or hand planning to a DSH model.')),
@@ -788,7 +1007,7 @@ textarea.dcs-input{resize:vertical;min-height:72px}
       apply(ctx) {
         const name = 'conversation.input.right'
         ctx.slots.inject(name, () =>
-          ctx.slots.register({ name, id: 'dsh-codex-subagent' }, () => React.createElement(Entry)),
+          ctx.slots.register({ name, id: 'dsh-codex-subagent' }, () => React.createElement(Entry, null)),
         )
         ctx.slots.inject('settings.section', () =>
           ctx.slots.register({

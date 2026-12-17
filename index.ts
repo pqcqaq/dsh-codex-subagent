@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
 /** Loopback MCP and the optional local panel for Bridge-managed DSH workers. */
 import { claimFiles } from './src/instance.js'
@@ -9,10 +8,22 @@ import { createBridgeServer, loadOrCreateToken, writeEndpointFile } from './src/
 import { loadWorkers } from './src/registry.js'
 import { resolveSettings } from './src/settings.js'
 import { nativeSettingsRoute } from './src/native-settings.js'
+import { createBridgeState } from './src/registry.js'
+import type { BridgeState, HostContext } from './src/types.js'
 
 export const name = 'codex-subagent'
 
-export function apply(ctx, config = {}) {
+interface ConnectionRoute { path: string; methods?: string[]; requestBody?: string; fetch(request: Request): Promise<Response> | Response }
+interface InjectionHost {
+  effect(callback: () => void | (() => void) | (() => Promise<void>)): void
+  connection: { fetch: { register(route: ConnectionRoute): () => void } }
+}
+interface PluginContext extends HostContext {
+  inject(names: string[], callback: (host: InjectionHost) => void): void
+  effect(callback: () => void | (() => void) | (() => Promise<void>), label?: string): void
+}
+
+export function apply(ctx: PluginContext, config: Parameters<typeof resolveSettings>[0] = {}) {
   const settings = resolveSettings(config)
   // The first-party DSH settings page stays reachable even while the bridge is
   // switched off. It edits this plugin's profile entry through configEditor.
@@ -23,10 +34,16 @@ export function apply(ctx, config = {}) {
   }
   if (settings.enabled !== true) return
 
-  const state = { dispatched: new Set(), openQuestions: new Map(), questionAnswerers: new Map(), reserved: new Map() }
+  const state: BridgeState = createBridgeState({
+    reserved: new Map<string, string>(),
+    openQuestions: new Map(),
+    questionAnswerers: new Map(),
+  })
   const api = createApi(ctx, state, settings, { deferApprovals: true })
   ctx.effect(() => {
-    let bridge, release, online = false
+    let bridge: ReturnType<typeof createBridgeServer> | undefined
+    let release: (() => Promise<void>) | undefined
+    let online = false
     const cleanup = async () => {
       online = false
       state.approvalCleanup?.()
@@ -49,7 +66,10 @@ export function apply(ctx, config = {}) {
         url: bridge.url, port: bridge.port, token, pid: process.pid, startedAt: new Date().toISOString(),
       })
       if (state.disposed) return
-      ctx.on('session/event', (session, event) => onSessionEvent(ctx, state, settings, session, event))
+      ctx.on?.('session/event', (
+        session: Parameters<typeof onSessionEvent>[3],
+        event: Parameters<typeof onSessionEvent>[4],
+      ) => onSessionEvent(ctx, state, settings, session, event))
       if (settings.dashboard) ctx.inject(['connection'], host => {
         host.effect(() => host.connection.fetch.register(dashboardRoute(ctx, api, ready)))
       })
@@ -61,14 +81,15 @@ export function apply(ctx, config = {}) {
     })().catch(async error => {
       state.disposed = true
       await cleanup()
-      ctx.logger?.warn?.(`dsh-codex-subagent: could not start on port ${settings.port}: ${error.message}`)
+      const message = error instanceof Error ? error.message : String(error)
+      ctx.logger?.warn?.(`dsh-codex-subagent: could not start on port ${settings.port}: ${message}`)
     })
     return async () => {
       state.disposed = true
       for (const off of state.scopedTools?.values() ?? []) off()
       state.scopedTools?.clear()
-      for (const waiter of state.openQuestions.values()) waiter.fail(new Error('Bridge stopped'))
-      for (const off of state.questionAnswerers.values()) off()
+      for (const waiter of state.openQuestions?.values() ?? []) waiter.fail(new Error('Bridge stopped'))
+      for (const off of state.questionAnswerers?.values() ?? []) off()
       await ready
       await cleanup()
     }

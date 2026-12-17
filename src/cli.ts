@@ -5,11 +5,12 @@
  * install / status / doctor / uninstall manage the loopback bridge and its
  * DSH + Codex registrations. `tools`, `call`, `mcp-call` and the dynamic
  * `dsh_*` shortcuts talk to the already running bridge over its authenticated
- * loopback JSON-RPC endpoint (the token never appears in argv or output).
+ * loopback JSON-RPC endpoint (the token is not exposed in argv or output).
  */
 import { Command, CommanderError, InvalidArgumentError } from 'commander'
 import { PACKAGE_VERSION } from './constants.js'
 import { TOOLS } from './tools.js'
+import type { JsonSchema, JsonSchemaType, ToolDefinition } from './tools.js'
 import {
   PACKAGE_NAME,
   doctor,
@@ -24,12 +25,64 @@ import {
   uninstall,
   validatePort,
 } from './install.js'
+import type {
+  DoctorReport,
+  EndpointInfo,
+  InstallReport,
+  ScopeOptions,
+  StatusReport,
+  ToolOutcome,
+  UninstallReport,
+} from './install.js'
 
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
 
 class CliError extends Error {}
+
+type JsonPrimitive = string | number | boolean | null
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue }
+type ToolArgs = { [key: string]: JsonValue }
+type EnumValue = string | number | boolean
+type FlagKind = 'boolean' | 'number' | 'bool-or-string' | 'array' | 'json' | 'string'
+/** JSON Schema type text; CLI parsers also recognise the standard "integer" alias. */
+type SchemaTypeText = string | readonly string[]
+
+interface JsonOutputOptions {
+  json?: boolean
+}
+
+interface GlobalOptions extends JsonOutputOptions {
+  dshHome?: string
+  profile?: string
+  codexHome?: string
+  stateDir?: string
+  endpointFile?: string
+  mcpName?: string
+  packageRoot?: string
+  timeout?: number
+}
+
+interface InstallCliOptions extends GlobalOptions {
+  port?: number
+  hooks?: boolean
+  mcp?: boolean
+  replace?: boolean
+  force?: boolean
+}
+
+interface UninstallCliOptions extends GlobalOptions {
+  force?: boolean
+}
+
+/** Options after commander merges global flags and per-schema tool flags. */
+interface ToolCallOptions extends GlobalOptions {
+  args?: string
+  params?: string
+  raw?: boolean
+  [key: string]: JsonValue | undefined
+}
 
 const argv = process.argv.slice(2)
 /** Prescan so commander's own error lines can be replaced by one JSON line. */
@@ -39,7 +92,7 @@ interface FlagDef {
   prop: string
   flag: string
   attr: string
-  kind: string
+  kind: FlagKind
 }
 
 const ROOT_OPTION_NAMES = new Set([
@@ -94,27 +147,32 @@ function toCamel(kebab: string): string {
   return kebab.replace(/-([a-z0-9])/g, (_match, char: string) => char.toUpperCase())
 }
 
-function parseJsonText(value: string, label: string): any {
+function parseJsonText(value: string, label: string): JsonValue {
   try {
-    return JSON.parse(value)
-  } catch (error: any) {
-    throw new CliError(`${label} is not valid JSON: ${error?.message ?? error}`)
+    const parsed: JsonValue = JSON.parse(value)
+    return parsed
+  } catch (error) {
+    throw new CliError(`${label} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-function parseArgsObject(value: string): Record<string, any> {
+function isJsonObject(value: JsonValue): value is { [key: string]: JsonValue } {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseArgsObject(value: string): ToolArgs {
   const parsed = parseJsonText(value, '--args')
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isJsonObject(parsed)) {
     throw new CliError('--args must be a JSON object, for example \'{"root":"D:\\\\repo"}\'')
   }
-  return parsed as Record<string, any>
+  return parsed
 }
 
 function parsePortArg(value: string): number {
   try {
     return validatePort(value)
-  } catch (error: any) {
-    throw new InvalidArgumentError(error?.message ?? `invalid port: ${value}`)
+  } catch (error) {
+    throw new InvalidArgumentError(error instanceof Error ? error.message : `invalid port: ${value}`)
   }
 }
 
@@ -126,17 +184,7 @@ function parseTimeoutArg(value: string): number {
   return seconds
 }
 
-interface ScopeOptions {
-  dshHome?: string
-  profile?: string
-  codexHome?: string
-  stateDir?: string
-  endpointFile?: string
-  mcpName?: string
-  packageRoot?: string
-}
-
-function scopeFrom(opts: any): ScopeOptions {
+function scopeFrom(opts: GlobalOptions): ScopeOptions {
   const scope: ScopeOptions = {}
   if (opts.dshHome !== undefined) scope.dshHome = opts.dshHome
   if (opts.profile !== undefined) scope.profile = opts.profile
@@ -148,23 +196,23 @@ function scopeFrom(opts: any): ScopeOptions {
   return scope
 }
 
-function emitJson(value: any): void {
+function emitJson(value: JsonValue | object): void {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
 }
 
 /** Print structured data with --json, otherwise run the human formatter. */
-function emit(opts: any, data: any, human: () => string): void {
+function emit<T extends object>(opts: JsonOutputOptions, data: T, human: () => string): void {
   if (opts.json) emitJson(data)
   else process.stdout.write(`${human()}\n`)
 }
 
-async function loadEndpoint(opts: any): Promise<any> {
+async function loadEndpoint(opts: GlobalOptions): Promise<EndpointInfo> {
   const scope = resolveScope(scopeFrom(opts))
   try {
     return await readEndpointFile(scope.endpointFile)
-  } catch (error: any) {
+  } catch (error) {
     throw new CliError(
-      `${error?.message ?? error}\nRun "dsh-codex-subagent status" to inspect the profile, or "dsh-codex-subagent install" to register the bridge.`,
+      `${error instanceof Error ? error.message : String(error)}\nRun "dsh-codex-subagent status" to inspect the profile, or "dsh-codex-subagent install" to register the bridge.`,
     )
   }
 }
@@ -173,19 +221,23 @@ async function loadEndpoint(opts: any): Promise<any> {
 // Tool flag generation from the MCP inputSchema
 // ---------------------------------------------------------------------------
 
-function definitionsFor(tool: any): FlagDef[] {
-  const properties = tool?.inputSchema?.properties ?? {}
+function isTypeList(value: SchemaTypeText | undefined): value is readonly string[] {
+  return Array.isArray(value)
+}
+
+function definitionsFor(tool: ToolDefinition): FlagDef[] {
+  const properties = tool.inputSchema.properties
   const definitions: FlagDef[] = []
   const seen = new Set<string>()
-  for (const [prop, rawSchema] of Object.entries<any>(properties)) {
+  for (const [prop, rawSchema] of Object.entries(properties)) {
     if (!rawSchema || typeof rawSchema !== 'object') continue
     const kebab = toKebab(prop)
     if (!kebab || ROOT_OPTION_NAMES.has(kebab) || LOCAL_RESERVED.has(kebab) || seen.has(kebab)) continue
     // `--no-x` would be parsed by commander as the negation of `--x`; leave such names to --args.
     if (kebab.startsWith('no-')) continue
-    const rawType = rawSchema.type
-    let kind: string
-    if (Array.isArray(rawType)) {
+    const rawType: SchemaTypeText | undefined = rawSchema.type
+    let kind: FlagKind
+    if (isTypeList(rawType)) {
       kind = rawType.includes('boolean') && (rawType.includes('string') || rawType.includes('number')) ? 'bool-or-string' : 'json'
     } else if (rawType === 'boolean') {
       kind = 'boolean'
@@ -204,14 +256,14 @@ function definitionsFor(tool: any): FlagDef[] {
   return definitions
 }
 
-function enumParser(values: any[]): (value: string) => any {
+function enumParser(values: readonly EnumValue[]): (value: string) => string {
   return (value: string) => {
-    if (values.includes(value)) return value
+    if (values.some((entry) => entry === value)) return value
     throw new InvalidArgumentError(`allowed values: ${values.join(', ')}`)
   }
 }
 
-function parseNumberFor(schema: any): (value: string) => number {
+function parseNumberFor(schema: { type?: SchemaTypeText }): (value: string) => number {
   return (value: string) => {
     const parsed = Number(value)
     if (!Number.isFinite(parsed)) throw new InvalidArgumentError(`"${value}" is not a number`)
@@ -220,14 +272,17 @@ function parseNumberFor(schema: any): (value: string) => number {
   }
 }
 
-function parseArrayValue(value: string, itemType: any): any[] {
+function parseArrayValue(
+  value: string,
+  itemType: SchemaTypeText | undefined,
+): JsonValue[] {
   const trimmed = value.trim()
   if (trimmed.startsWith('[') || itemType === 'object') {
-    let parsed: any
+    let parsed: JsonValue
     try {
       parsed = JSON.parse(trimmed)
-    } catch (error: any) {
-      throw new InvalidArgumentError(`invalid JSON array: ${error?.message ?? error}`)
+    } catch (error) {
+      throw new InvalidArgumentError(`invalid JSON array: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (Array.isArray(parsed)) return parsed
     if (itemType === 'object' && parsed !== null && typeof parsed === 'object') return [parsed]
@@ -254,12 +309,12 @@ function parseArrayValue(value: string, itemType: any): any[] {
   return [trimmed]
 }
 
-function attachToolOptions(command: Command, tool: any): FlagDef[] {
+function attachToolOptions(command: Command, tool: ToolDefinition): FlagDef[] {
   const definitions = definitionsFor(tool)
-  const properties = tool?.inputSchema?.properties ?? {}
+  const properties = tool.inputSchema.properties
   for (const def of definitions) {
-    const schema = properties[def.prop] ?? {}
-    const enumValues = Array.isArray(schema.enum) ? schema.enum : null
+    const schema: JsonSchema = properties[def.prop] ?? {}
+    const enumValues: readonly EnumValue[] | null = Array.isArray(schema.enum) ? schema.enum : null
     let description = firstLine(schema.description ?? '', 150)
     if (!description) description = def.kind === 'boolean' ? `Set ${def.prop}` : `${def.prop} (${def.kind})`
     if (enumValues) description += ` (choices: ${enumValues.join(', ')})`
@@ -278,8 +333,8 @@ function attachToolOptions(command: Command, tool: any): FlagDef[] {
         })
         break
       case 'array': {
-        const itemType = schema?.items?.type
-        const collect = (value: string, previous: any) => [
+        const itemType: SchemaTypeText | undefined = schema.items?.type
+        const collect = (value: string, previous: JsonValue[] | undefined): JsonValue[] | undefined => [
           ...(Array.isArray(previous) ? previous : []),
           ...parseArrayValue(value, itemType),
         ]
@@ -288,13 +343,18 @@ function attachToolOptions(command: Command, tool: any): FlagDef[] {
         break
       }
       case 'json':
-        command.option(`--${def.flag} <json>`, `${description} (JSON)`, (value: string, previous: any) => {
+        command.option(
+          `--${def.flag} <json>`,
+          `${description} (JSON)`,
+          (value: string, _previous: JsonValue | undefined): JsonValue | undefined => {
           try {
-            return JSON.parse(value)
-          } catch (error: any) {
-            throw new InvalidArgumentError(`invalid JSON: ${error?.message ?? error}`)
+            const parsed: JsonValue = JSON.parse(value)
+            return parsed
+          } catch (error) {
+            throw new InvalidArgumentError(`invalid JSON: ${error instanceof Error ? error.message : String(error)}`)
           }
-        })
+          },
+        )
         break
       default:
         if (enumValues) command.option(`--${def.flag} <value>`, description, enumParser(enumValues))
@@ -305,9 +365,8 @@ function attachToolOptions(command: Command, tool: any): FlagDef[] {
   return definitions
 }
 
-function toolArgsFrom(tool: any, merged: any): Record<string, any> {
-  const args: Record<string, any> =
-    merged.args !== undefined ? parseArgsObject(String(merged.args)) : {}
+function toolArgsFrom(tool: ToolDefinition, merged: ToolCallOptions): ToolArgs {
+  const args: ToolArgs = merged.args !== undefined ? parseArgsObject(String(merged.args)) : {}
   for (const def of definitionsFor(tool)) {
     const value = merged[def.attr]
     if (value !== undefined) args[def.prop] = value
@@ -316,10 +375,12 @@ function toolArgsFrom(tool: any, merged: any): Record<string, any> {
 }
 
 /** Fail fast on missing schema-required fields instead of sending a doomed call. */
-function assertRequiredArgs(tool: any, args: Record<string, any>): void {
-  const required: string[] = Array.isArray(tool?.inputSchema?.required) ? tool.inputSchema.required : []
+function assertRequiredArgs(tool: ToolDefinition, args: ToolArgs): void {
+  const required: readonly string[] = tool.inputSchema.required ?? []
   if (required.length === 0) return
-  const flags = new Map(definitionsFor(tool).map((def) => [def.prop, def.flag]))
+  const flags = new Map<string, string>(
+    definitionsFor(tool).map((def): [string, string] => [def.prop, def.flag]),
+  )
   const missing = required.filter((prop) => args[prop] === undefined)
   if (missing.length === 0) return
   const hints = missing.map((prop) => {
@@ -331,8 +392,8 @@ function assertRequiredArgs(tool: any, args: Record<string, any>): void {
   )
 }
 
-async function runToolCall(merged: any, toolName: string, args: Record<string, any>): Promise<void> {
-  const tool = TOOLS.find((entry: any) => entry.name === toolName)
+async function runToolCall(merged: ToolCallOptions, toolName: string, args: ToolArgs): Promise<void> {
+  const tool = TOOLS.find((entry) => entry.name === toolName)
   if (!tool) {
     throw new CliError(
       `unknown tool "${toolName}". Run "dsh-codex-subagent tools" to list the ${TOOLS.length} available tools.`,
@@ -343,7 +404,12 @@ async function runToolCall(merged: any, toolName: string, args: Record<string, a
   const timeoutMs = Math.round(Number(merged.timeout ?? 300) * 1000)
   const outcome = await invokeTool(endpoint, toolName, args, timeoutMs)
   if (merged.json) {
-    const payload: any = { ok: !outcome.isError, tool: toolName, isError: outcome.isError, text: outcome.text }
+    const payload: { ok: boolean; tool: string; isError: boolean; text: string; result?: ToolOutcome['result'] } = {
+      ok: !outcome.isError,
+      tool: toolName,
+      isError: outcome.isError,
+      text: outcome.text,
+    }
     if (merged.raw) payload.result = outcome.result
     emitJson(payload)
   } else if (outcome.text) {
@@ -358,7 +424,7 @@ async function runToolCall(merged: any, toolName: string, args: Record<string, a
 // Human formatters
 // ---------------------------------------------------------------------------
 
-function formatInstall(report: any): string {
+function formatInstall(report: InstallReport): string {
   const lines: string[] = []
   lines.push(`${report.package}@${report.version} installed`)
   lines.push(`  profile : ${report.profile} (${report.profileDir})`)
@@ -396,7 +462,7 @@ function formatInstall(report: any): string {
   return lines.join('\n')
 }
 
-function formatStatus(status: any): string {
+function formatStatus(status: StatusReport): string {
   const state = status.installed ? 'installed' : status.partial ? 'PARTIAL install' : 'not installed'
   const lines: string[] = []
   lines.push(`${status.package} v${status.version ?? '?'} — ${state} (available: ${status.availableVersion ?? '?'})`)
@@ -435,7 +501,7 @@ function formatStatus(status: any): string {
   return lines.join('\n')
 }
 
-function formatDoctor(report: any): string {
+function formatDoctor(report: DoctorReport): string {
   const lines: string[] = []
   for (const check of report.checks ?? []) {
     const badge = check.ok === true ? '[ ok ]' : check.ok === 'warn' ? '[warn]' : '[FAIL]'
@@ -452,7 +518,7 @@ function formatDoctor(report: any): string {
   return lines.join('\n')
 }
 
-function formatUninstall(report: any): string {
+function formatUninstall(report: UninstallReport): string {
   if (report.message === 'nothing to uninstall') return `${report.package}: nothing to uninstall.`
   const lines: string[] = []
   lines.push(`${report.package} uninstalled (profile: ${report.profile})`)
@@ -472,10 +538,10 @@ function formatUninstall(report: any): string {
 }
 
 function formatTools(): string {
-  const width = Math.max(...TOOLS.map((tool: any) => tool.name.length), 4)
+  const width = Math.max(...TOOLS.map((tool) => tool.name.length), 4)
   const lines: string[] = []
   lines.push(`${TOOLS.length} tools:`)
-  for (const tool of TOOLS as any[]) {
+  for (const tool of TOOLS) {
     lines.push(`  ${tool.name.padEnd(width)}  ${toolSummary(tool)}`)
   }
   lines.push('')
@@ -483,7 +549,7 @@ function formatTools(): string {
   return lines.join('\n')
 }
 
-function formatToolDetail(tool: any): string {
+function formatToolDetail(tool: ToolDefinition): string {
   const lines: string[] = []
   lines.push(`${tool.name} — ${firstLine(tool.description ?? '', 300)}`)
   const aliases = TOOL_ALIASES[tool.name]
@@ -491,9 +557,9 @@ function formatToolDetail(tool: any): string {
   lines.push('')
   lines.push('flags:')
   lines.push('  --args <json>        Tool arguments as a JSON object (schema flags override its keys)')
-  const required = new Set<string>(tool?.inputSchema?.required ?? [])
+  const required = new Set<string>(tool.inputSchema.required ?? [])
   for (const def of definitionsFor(tool)) {
-    const schema = tool?.inputSchema?.properties?.[def.prop] ?? {}
+    const schema: JsonSchema = tool.inputSchema.properties[def.prop] ?? {}
     const placeholder = def.kind === 'boolean' ? '' : def.kind === 'number' ? ' <n>' : ' <value>'
     const suffix = required.has(def.prop) ? ' (required)' : ''
     lines.push(`  --${def.flag}${placeholder}  ${firstLine(schema.description ?? '', 150)}${suffix}`)
@@ -557,8 +623,8 @@ program
   .option('--no-mcp', 'Do not register the MCP server in Codex config.toml')
   .option('--replace', 'Replace an existing install/payload and retire the legacy dsh-subagent-bridge registration')
   .option('--force', 'Overwrite the payload and regenerate the endpoint even when the install looks healthy')
-  .action(async (_opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (_opts: InstallCliOptions, command: Command) => {
+    const opts = command.optsWithGlobals<InstallCliOptions>()
     const report = await install({
       ...scopeFrom(opts),
       port: opts.port,
@@ -574,8 +640,8 @@ program
 program
   .command('status')
   .description('Show install, endpoint, Codex MCP/hook and legacy registration status (exit 1 unless installed)')
-  .action(async (_opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (_opts: GlobalOptions, command: Command) => {
+    const opts = command.optsWithGlobals<GlobalOptions>()
     const status = await getStatus(scopeFrom(opts))
     emit(opts, status, () => formatStatus(status))
     if (!status.installed) process.exitCode = 1
@@ -585,8 +651,8 @@ program
 program
   .command('doctor')
   .description('Check the install end to end: files, profile entries, endpoint, MCP registration and hooks')
-  .action(async (_opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (_opts: GlobalOptions, command: Command) => {
+    const opts = command.optsWithGlobals<GlobalOptions>()
     const report = await doctor(scopeFrom(opts))
     emit(opts, report, () => formatDoctor(report))
     if (!report.ok) process.exitCode = 1
@@ -597,8 +663,8 @@ program
   .command('uninstall')
   .description('Back up and remove the bridge registration, payload, endpoint and hooks (keeps workers/history/backups)')
   .option('--force', 'Proceed even when the bridge endpoint appears to be live')
-  .action(async (_opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (_opts: UninstallCliOptions, command: Command) => {
+    const opts = command.optsWithGlobals<UninstallCliOptions>()
     const report = await uninstall({ ...scopeFrom(opts), force: Boolean(opts.force) })
     emit(opts, report, () => formatUninstall(report))
   })
@@ -608,12 +674,12 @@ program
   .command('tools [name]')
   .alias('tool')
   .description('List the bridge MCP tools, or show the flags for one tool')
-  .action(async (name: string | undefined, _opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (name: string | undefined, _opts: GlobalOptions, command: Command) => {
+    const opts = command.optsWithGlobals<GlobalOptions>()
     if (!name) {
       emit(
         opts,
-        (TOOLS as any[]).map((tool) => ({
+        TOOLS.map((tool) => ({
           name: tool.name,
           description: toolSummary(tool),
           aliases: TOOL_ALIASES[tool.name] ?? [],
@@ -622,16 +688,16 @@ program
       )
       return
     }
-    const tool = TOOLS.find((entry: any) => entry.name === name || (TOOL_ALIASES[entry.name] ?? []).includes(name))
+    const tool = TOOLS.find((entry) => entry.name === name || (TOOL_ALIASES[entry.name] ?? []).includes(name))
     if (!tool) throw new CliError(`unknown tool "${name}". Run "dsh-codex-subagent tools" to list available tools.`)
     emit(
       opts,
       {
-        name: (tool as any).name,
-        description: (tool as any).description,
-        aliases: TOOL_ALIASES[(tool as any).name] ?? [],
+        name: tool.name,
+        description: tool.description,
+        aliases: TOOL_ALIASES[tool.name] ?? [],
         flags: definitionsFor(tool),
-        inputSchema: (tool as any).inputSchema,
+        inputSchema: tool.inputSchema,
       },
       () => formatToolDetail(tool),
     )
@@ -643,8 +709,8 @@ program
   .description('Call any bridge MCP tool with a JSON arguments object')
   .option('--args <json>', 'Tool arguments as a JSON object')
   .option('--raw', 'Include the raw JSON-RPC result in --json output')
-  .action(async (toolName: string, _opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (toolName: string, _opts: ToolCallOptions, command: Command) => {
+    const opts = command.optsWithGlobals<ToolCallOptions>()
     const args = opts.args !== undefined ? parseArgsObject(String(opts.args)) : {}
     await runToolCall(opts, toolName, args)
   })
@@ -654,8 +720,8 @@ program
   .command('mcp-call <method>')
   .description('Send a raw JSON-RPC method to the bridge MCP endpoint (for example ping or tools/list)')
   .option('--params <json>', 'JSON value passed as JSON-RPC params')
-  .action(async (method: string, _opts: any, command: any) => {
-    const opts = command.optsWithGlobals()
+  .action(async (method: string, _opts: ToolCallOptions, command: Command) => {
+    const opts = command.optsWithGlobals<ToolCallOptions>()
     const params = opts.params !== undefined ? parseJsonText(String(opts.params), '--params') : undefined
     const endpoint = await loadEndpoint(opts)
     const timeoutMs = Math.round(Number(opts.timeout ?? 300) * 1000)
@@ -669,7 +735,7 @@ program
   })
 
 // -- Dynamic dsh_* shortcuts with per-schema flags --------------------------
-for (const tool of TOOLS as any[]) {
+for (const tool of TOOLS) {
   const command = program
     .command(tool.name)
     .description(firstLine(tool.description ?? '', 400))
@@ -678,8 +744,8 @@ for (const tool of TOOLS as any[]) {
   if (aliases?.length) command.aliases(aliases)
   attachToolOptions(command, tool)
   command.option('--raw', 'Include the raw JSON-RPC result in --json output')
-  command.action(async (_opts: any, cmd: any) => {
-    const merged = cmd.optsWithGlobals()
+  command.action(async (_opts: ToolCallOptions, cmd: Command) => {
+    const merged = cmd.optsWithGlobals<ToolCallOptions>()
     await runToolCall(merged, tool.name, toolArgsFrom(tool, merged))
   })
 }
@@ -687,7 +753,7 @@ for (const tool of TOOLS as any[]) {
 async function main(): Promise<void> {
   try {
     await program.parseAsync(process.argv)
-  } catch (error: any) {
+  } catch (error) {
     if (error instanceof CommanderError) {
       const code = String(error.code ?? '')
       if (code === 'commander.helpDisplayed' || code === 'commander.help' || code === 'commander.version') {

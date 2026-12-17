@@ -1,5 +1,4 @@
-// @ts-nocheck
-// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
+// Migrated from dsh-subagent-bridge v1.0.0 (MIT, Dogtiti).
 /**
  * Per-dispatch operation records.
  *
@@ -12,9 +11,85 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { ObservedCheck } from './checks.js'
+import type {
+  DeliveryMode,
+  OperationKind,
+  OperationRecord,
+  OperationReport,
+  OperationStatus,
+  SelectedModel,
+  UsageCounters,
+} from './types.js'
+
+export type {
+  DeliveryMode,
+  OperationKind,
+  OperationRecord,
+  OperationReport,
+  OperationResult,
+  OperationStatus,
+  OperationStep,
+  OperationLogEntry,
+  SelectedModel,
+  ModelCandidate,
+  ToolScope,
+  WorktreeInfo,
+  UsageCounters,
+} from './types.js'
 
 /** Target number of retained operations. Active records stay pinned. */
 export const MAX_OPERATIONS = 200
+
+/** The outcome remembered on a worker record once its operation settles. */
+export type OperationOutcome = { completed: string } | { errored: string }
+
+/** The part of Bridge state the operation store owns. */
+export interface OperationState {
+  operations?: Map<string, OperationRecord>
+}
+
+/** Input required to open an operation. */
+export interface OperationInput {
+  requestId: string
+  sessionId: string
+  kind: OperationKind
+  mode: DeliveryMode
+  seqStart: number
+}
+
+/** What a finished dispatch reports back to its record. */
+export interface OperationCompletion {
+  seqEnd?: number
+  status: OperationStatus
+  text?: string
+  model?: SelectedModel
+  usage?: UsageCounters
+}
+
+/** Minimal event shape needed to aggregate usage from a session snapshot. */
+export interface UsageEventData {
+  usage?: UsageCounters | null
+  provider?: string
+  model?: string
+}
+
+/** Minimal session event shape needed by usage accounting. */
+export interface UsageEvent {
+  type: string
+  seq?: number
+  data?: UsageEventData | null
+}
+
+/** A session that can replay its events. */
+export interface UsageSession {
+  snapshotEvents(): readonly UsageEvent[]
+}
+
+/** Host context surface used by usage helpers. */
+export interface UsageContext {
+  get(name: 'sessions'): { get?(sessionId: string): UsageSession | undefined } | undefined
+}
 
 /**
  * Open an operation record.
@@ -22,9 +97,9 @@ export const MAX_OPERATIONS = 200
  * @param input - session, request id, delivery mode and the sequence window start.
  * @returns the record, also stored in `state.operations`.
  */
-export function beginOperation(state, input) {
-  state.operations ??= new Map()
-  const operation = {
+export function beginOperation(state: OperationState, input: OperationInput): OperationRecord {
+  const operations = (state.operations ??= new Map<string, OperationRecord>())
+  const operation: OperationRecord = {
     operationId: `op-${randomUUID()}`,
     requestId: input.requestId,
     sessionId: input.sessionId,
@@ -33,7 +108,7 @@ export function beginOperation(state, input) {
     seqStart: input.seqStart,
     startedAt: Date.now(),
   }
-  state.operations.set(operation.operationId, operation)
+  operations.set(operation.operationId, operation)
 
   return operation
 }
@@ -44,7 +119,7 @@ export function beginOperation(state, input) {
  * @param result - end sequence, terminal status, answer text, model and usage.
  * @returns the same record.
  */
-export function finishOperation(operation, result) {
+export function finishOperation(operation: OperationRecord, result: OperationCompletion): OperationRecord {
   operation.seqEnd = result.seqEnd
   operation.status = result.status
   operation.endedAt = Date.now()
@@ -64,10 +139,15 @@ export function finishOperation(operation, result) {
  * @returns `{ inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens }`
  *   with only the counters the provider actually reported, or undefined when none did.
  */
-export function sumUsage(ctx, sessionId, fromSeq, toSeq) {
+export function sumUsage(
+  ctx: UsageContext,
+  sessionId: string,
+  fromSeq: number,
+  toSeq?: number,
+): UsageCounters | undefined {
   const session = ctx.get('sessions')?.get?.(sessionId)
   if (session === undefined || session === null) return undefined
-  const total = {}
+  const total: UsageCounters = {}
   let seen = false
   for (const event of session.snapshotEvents()) {
     const seq = Number(event.seq)
@@ -92,10 +172,10 @@ export function sumUsage(ctx, sessionId, fromSeq, toSeq) {
  * @param fromSeq - first sequence to include (exclusive).
  * @returns `{ provider, model }`, or undefined when the session never recorded one.
  */
-export function modelInWindow(ctx, sessionId, fromSeq) {
+export function modelInWindow(ctx: UsageContext, sessionId: string, fromSeq: number): SelectedModel | undefined {
   const session = ctx.get('sessions')?.get?.(sessionId)
   if (session === undefined || session === null) return undefined
-  let found
+  let found: SelectedModel | undefined
   for (const event of session.snapshotEvents()) {
     if (Number(event.seq) <= fromSeq) continue
     if (event.type !== 'request/context') continue
@@ -111,22 +191,27 @@ export function modelInWindow(ctx, sessionId, fromSeq) {
  * @param operation - record from {@link beginOperation}.
  * @returns the JSON-safe subset.
  */
-export function operationReport(operation) {
+export function operationReport(operation: OperationRecord): OperationReport
+export function operationReport(operation: OperationRecord | undefined): OperationReport | undefined
+export function operationReport(operation: OperationRecord | undefined): OperationReport | undefined {
   if (operation === undefined) return undefined
+  const checks: ObservedCheck[] | undefined = operation.checks
   return {
     operationId: operation.operationId,
     requestId: operation.requestId,
     seqStart: operation.seqStart,
-    ...(operation.workflowId && { workflowId: operation.workflowId }),
-    ...(operation.failedChecks && { failedChecks: true }),
-    ...(operation.checks?.length && { checks: operation.checks }),
-    ...(operation.skippedModels?.length && { skippedModels: operation.skippedModels }),
-    ...(operation.toolScope && { toolScope: operation.toolScope }),
-    ...(operation.errorCode && { errorCode: operation.errorCode }),
-    ...(operation.retryOf && { retryOf: operation.retryOf }),
-    ...(operation.nextOperationId && { nextOperationId: operation.nextOperationId }),
-    ...(operation.fallbackError && { fallbackError: operation.fallbackError }),
-    ...(operation.estimatedCost == null ? {} : { estimatedCost: operation.estimatedCost, currency: operation.currency }),
+    ...(operation.workflowId ? { workflowId: operation.workflowId } : {}),
+    ...(operation.failedChecks ? { failedChecks: true } : {}),
+    ...(checks?.length ? { checks } : {}),
+    ...(operation.skippedModels?.length ? { skippedModels: operation.skippedModels } : {}),
+    ...(operation.toolScope ? { toolScope: operation.toolScope } : {}),
+    ...(operation.errorCode ? { errorCode: operation.errorCode } : {}),
+    ...(operation.retryOf ? { retryOf: operation.retryOf } : {}),
+    ...(operation.nextOperationId ? { nextOperationId: operation.nextOperationId } : {}),
+    ...(operation.fallbackError ? { fallbackError: operation.fallbackError } : {}),
+    ...(operation.estimatedCost == null
+      ? {}
+      : { estimatedCost: operation.estimatedCost, currency: operation.currency }),
     ...(operation.budgetExceeded ? { budgetExceeded: true } : {}),
     ...(operation.worktree ? { worktree: operation.worktree } : {}),
     ...(operation.seqEnd === undefined ? {} : { seqEnd: operation.seqEnd }),
