@@ -1,6 +1,7 @@
 // @ts-nocheck
 // Migrated from upstream dsh-subagent-bridge v1.0.0 (MIT, Dogtiti); legacy dynamic bridge code is incrementally typed.
 import { readFile } from 'node:fs/promises'
+import { readModelCatalog } from './native-settings.js'
 
 // The Host's authenticated owner-only fetch channel serves both the page and
 // its small allowlist of actions. Never expose the MCP endpoint or token here.
@@ -58,17 +59,9 @@ export function dashboardRoute(ctx, api, ready) {
             usage: await api.usage(),
           })
         if (action === 'models') {
-          const llm = ctx.get('llm')
-          const routes = await Promise.all(
-            (llm?.listProviders?.() ?? []).map(async ({ id }) => {
-              try {
-                return (await llm.listModels(id)).map((m) => id + '/' + m.id)
-              } catch {
-                return []
-              }
-            }),
-          )
-          return json(routes.flat().sort())
+          // Rich catalog: provider labels, model names and reasoning efforts.
+          // The legacy text inputs are upgraded to selects using these values.
+          return json(await readModelCatalog(ctx))
         }
         if (action === 'workflow' && !['status', 'cancel', 'resume'].includes(args.action ?? 'status'))
           return json({ error: 'Unsupported action' }, 400)

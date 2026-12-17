@@ -67,7 +67,8 @@ let page = 'runs',
   snapshot,
   loaded = false,
   loading = false,
-  selected
+  selected,
+  modelCatalog = { models: [], providers: [], warnings: [] }
 async function navigate(next) {
   page = next
   for (const tab of document.querySelectorAll('nav button')) {
@@ -82,8 +83,8 @@ async function navigate(next) {
     try {
       await loadProfile()
       loaded = true
-      const models = await call('models')
-      $('models').replaceChildren(...models.map((m) => new Option(m, m)))
+      modelCatalog = await call('models')
+      if (!Array.isArray(modelCatalog?.models)) modelCatalog = { models: [], providers: [], warnings: [] }
     } catch (e) {
       error(e)
     }
@@ -456,16 +457,41 @@ async function show(args) {
 
 function modelInput(parent, entry, removable = true) {
   const r = el('div', null, 'model')
-  const input = el('input')
-  input.setAttribute('list', 'models')
+  const input = el('select')
+  input.className = 'model-select'
   input.setAttribute('aria-label', 'DSH 模型')
-  input.placeholder = '选择或输入 provider/model'
-  input.value = typeof entry === 'string' ? entry : (entry?.model ?? '')
+  input.add(new Option('选择模型…', ''))
+  const groups = new Map()
+  for (const m of modelCatalog.models) {
+    if (!groups.has(m.provider)) groups.set(m.provider, { label: m.providerName || m.provider, items: [] })
+    groups.get(m.provider).items.push(m)
+  }
+  for (const [id, group] of groups) {
+    const optgroup = el('optgroup')
+    optgroup.label = group.label || id
+    for (const m of group.items) {
+      const label = m.name && m.name !== m.id ? m.name + ' · ' + m.id : m.id
+      optgroup.add(new Option(label, m.key))
+    }
+    input.add(optgroup)
+  }
+  const initial = typeof entry === 'string' ? entry : (entry?.model ?? '')
+  if (initial && !modelCatalog.models.some((m) => m.key === initial))
+    input.add(new Option(initial + '（当前不可用）', initial))
+  input.value = initial
   const effort = el('select')
   effort.setAttribute('aria-label', '推理强度')
-  for (const key of new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', entry?.reasoningEffort ?? '']))
-    effort.add(new Option(key || '默认强度', key))
-  effort.value = entry?.reasoningEffort ?? ''
+  const syncEfforts = (preferred) => {
+    const model = modelCatalog.models.find((m) => m.key === input.value)
+    effort.replaceChildren(new Option('推理强度：默认', ''))
+    for (const e of model?.efforts ?? []) effort.add(new Option(e.name && e.name !== e.id ? e.name + '（' + e.id + '）' : (e.name || e.id), e.id))
+    if (preferred && ![...effort.options].some((o) => o.value === preferred))
+      effort.add(new Option(preferred + '（已配置）', preferred))
+    effort.value = preferred && [...effort.options].some((o) => o.value === preferred) ? preferred : (model?.defaultEffort || '')
+    effort.disabled = ![...effort.options].some((o) => o.value)
+  }
+  syncEfforts(entry?.reasoningEffort ?? '')
+  input.onchange = () => syncEfforts('')
   r.append(input, effort)
   if (removable) r.append(button('移除', () => r.remove()))
   parent.append(r)
@@ -473,7 +499,7 @@ function modelInput(parent, entry, removable = true) {
 function readModels(parent) {
   return [...parent.querySelectorAll('.model')]
     .map((r) => ({
-      model: r.querySelector('input').value.trim(),
+      model: r.querySelector('.model-select').value.trim(),
       reasoningEffort: r.querySelector('select').value || undefined,
     }))
     .filter((m) => m.model)

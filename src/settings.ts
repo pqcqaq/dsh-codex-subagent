@@ -3,6 +3,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { MAX_BLOCKING_SECONDS, MAX_RESULT_CHARS, MAX_WAIT_SECONDS } from './constants.js'
+import Schema from '@deepseek-ai/schemastery'
 
 export const DEFAULTS = {
   enabled: true,
@@ -125,3 +126,37 @@ export function expandHome(path) {
   if (path.startsWith('~/')) return join(homedir(), path.slice(2))
   return path
 }
+
+// DSH reads this schema when it renders the plugin configuration and before
+// loading the bundle. Keep it permissive for the free-form orchestration maps:
+// resolveSettings performs the remaining normalisation and compatibility rules
+// (including legacy string-valued booleans).
+const switchSchema = Schema.union([Schema.boolean(), Schema.const('true'), Schema.const('false')])
+export const Config = Schema.object({
+  enabled: switchSchema.description('启用 MCP 服务与任务桥接'),
+  dashboard: switchSchema.description('在对话输入框旁显示任务面板入口'),
+  approvals: switchSchema.description('将 DSH 审批请求转交给当前 Codex 会话'),
+  orchestrator: Schema.any().description('原生设置页使用的默认分工、模型池与预算配置'),
+  routes: Schema.any().description('按任务类型的兼容路由映射'),
+  projectRoutes: Schema.any().description('按项目覆盖的路由映射'),
+  prices: Schema.any().description('自定义模型价格表'),
+  currency: Schema.string().description('预算币种，三位 ISO 代码'),
+  dailyBudget: Schema.number().description('每日预算上限，留空表示不限制'),
+  taskBudget: Schema.number().description('单任务预算上限，留空表示不限制'),
+  worktreeRoot: Schema.string().description('隔离工作树根目录'),
+  port: Schema.number().description('本地桥接端口，仅监听 127.0.0.1'),
+  endpointFile: Schema.string().description('端点与短期凭据文件位置'),
+  workersFile: Schema.string().description('任务记录文件位置'),
+  maxResultChars: Schema.number().description('单次返回的最大字符数'),
+  readWaitSeconds: Schema.number().description('读取结果的等待秒数'),
+  assumeDefaults: switchSchema.description('允许任务使用声明过的默认假设'),
+  assumptionPolicy: Schema.string().description('额外的假设处理说明'),
+  taskTimeoutSeconds: Schema.number().description('任务执行的默认超时秒数'),
+  waitTimeoutMs: Schema.number().description('等待结果的超时毫秒数'),
+  maxWorkers: Schema.number().description('同时运行的最大子代理数'),
+  workerTtlMs: Schema.number().description('历史任务记录的保留毫秒数'),
+  maxHops: Schema.number().description('允许转派的最大层数'),
+  dispatchPerMinute: Schema.number().description('每分钟最多派发次数'),
+  dispatchWindowMs: Schema.number().description('派发限流窗口毫秒数'),
+  approvalTimeoutSeconds: Schema.number().description('审批等待秒数'),
+}).description('DSH Codex Subagent 桥接与自动分工配置')

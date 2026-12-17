@@ -18,6 +18,15 @@ const built = spawnSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.json'
 })
 if (built.status !== 0) process.exit(built.status ?? 1)
 await mkdir(dist, { recursive: true })
+// DSH loads the client entry as a classic script (window.__ModuleLoader__),
+// while NodeNext marks every emitted file as an ES module. Remove only the
+// compiler's trailing module marker so the bundle stays directly runnable.
+const clientPath = join(dist, 'client.js')
+let clientBundle = await readFile(clientPath, 'utf8')
+clientBundle = clientBundle
+  .replace(/\n\/\/# sourceMappingURL=client\.js\.map\s*$/u, '\n')
+  .replace(/\nexport \{\};\s*$/u, '\n')
+await writeFile(clientPath, clientBundle)
 for (const dir of ['panel', 'locale']) {
   await cp(join(root, dir), join(dist, dir), { recursive: true })
 }

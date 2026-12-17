@@ -68,6 +68,9 @@ export function validatePreferences(input) {
     maxRevisions: input.maxRevisions ?? 1,
     independentReview: input.independentReview === true,
     escalate: input.escalate === true,
+    // Workflows treat an omitted value as enabled; persist the choice so the
+    // native settings page and model-facing policy see the same value.
+    compactTools: input.compactTools !== false,
   }
   if (
     !Number.isInteger(result.concurrency) ||

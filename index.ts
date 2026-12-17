@@ -8,11 +8,19 @@ import { createApi } from './src/api.js'
 import { createBridgeServer, loadOrCreateToken, writeEndpointFile } from './src/http.js'
 import { loadWorkers } from './src/registry.js'
 import { resolveSettings } from './src/settings.js'
+import { nativeSettingsRoute } from './src/native-settings.js'
 
 export const name = 'codex-subagent'
 
 export function apply(ctx, config = {}) {
   const settings = resolveSettings(config)
+  // The first-party DSH settings page stays reachable even while the bridge is
+  // switched off. It edits this plugin's profile entry through configEditor.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['connection'], host => {
+      host.effect(() => host.connection.fetch.register(nativeSettingsRoute(ctx)))
+    })
+  }
   if (settings.enabled !== true) return
 
   const state = { dispatched: new Set(), openQuestions: new Map(), questionAnswerers: new Map(), reserved: new Map() }
@@ -72,3 +80,4 @@ export { createBridgeServer, handleJsonRpc } from './src/http.js'
 export { pendingQuestion } from './src/questions.js'
 export { operationReport, sumUsage } from './src/operations.js'
 export { saveWorkers, loadWorkers } from './src/registry.js'
+export { Config } from './src/settings.js'

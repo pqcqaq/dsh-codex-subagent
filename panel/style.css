@@ -314,6 +314,11 @@ legend {
 .model select {
   max-width: 120px;
 }
+.model .model-select {
+  flex: 1;
+  max-width: none;
+  min-width: 0;
+}
 .check {
   margin-top: 12px;
   gap: 6px;

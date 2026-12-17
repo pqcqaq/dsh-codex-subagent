@@ -81,6 +81,7 @@
     "url": "https://gitea.51mars.com/pqc/dsh-codex-subagent/issues"
   },
   "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.1",
     "commander": "^14.0.3"
   },
   "devDependencies": {

@@ -21,6 +21,7 @@ A local MCP server hosted by a DSH plugin. Codex (or Claude Code) hands a self-c
 - **Permissions and approvals.** Choose a DSH permission preset per worker, and let the bridge pause a worker for tool approval so the caller can allow or reject it.
 - **Team mode and orchestration.** Optional DSH Team tools, a project policy, a local task panel, and `dsh_batch` / `dsh_orchestrate` / `dsh_workflow` for dependency graphs with verification.
 - **Session isolation.** Workers only see sessions created by this bridge; ownership checks run before every read, dispatch or cancel.
+- **Native DSH settings page.** Configure routing, budgets and advanced options directly in DSH Settings. Providers, models, reasoning efforts, projects, currencies and modes come from live catalogs or fixed choices, so there is no hand-typed model id.
 
 ## Requirements
 
@@ -126,6 +127,17 @@ dsh-codex-subagent mcp-call ping --json
 ```
 
 Exit codes: `0` success; `1` failure, tool error, `status` for a not-installed profile, or `doctor` with a failed check. Tool calls go to the already running bridge over its authenticated loopback JSON-RPC endpoint; the CLI reads the token from the endpoint file and never prints it or accepts it in argv. With `--json`, a tool call prints `{ ok, tool, isError, text, result? }`.
+
+## DSH settings page
+
+After restarting DSH and loading the plugin, open **Settings → Codex Subagent**. The page is registered through DSH's `settings.section` slot. It stays available when the bridge is switched off, so you can enable it again from here.
+
+- **Bridge & approvals**: enable the bridge, show the task link beside the composer, and route DSH approval requests to Codex.
+- **Model routing**: choose Auto, Manual, Strict or Off with radio cards. Planner and main executor models come from the providers and models registered in DSH; reasoning-effort choices are limited to the efforts each model actually supports. Per-task-type routes, concurrency, revision rounds, tool set, independent review and escalation are all edited here.
+- **Budget**: currency comes from the standard currency list; leave daily or per-task budget empty for no limit.
+- **Advanced**: port, timeouts, concurrency limits, rate limits, retention and the default-assumptions policy. The worktree root is resolved from the environment and installation and shown read-only.
+
+The page saves through `configEditor` to the current profile's `codex-subagent` entry and hot-reloads the plugin; there is no YAML to edit by hand. Writes use an optimistic revision check, so an edit made elsewhere produces a refresh prompt instead of being overwritten. The legacy local dashboard settings use the same catalog-backed model and reasoning-effort selects.
 
 ## Connect Codex
 
