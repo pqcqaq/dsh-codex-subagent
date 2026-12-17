@@ -8,7 +8,7 @@ A DeepSeek Harness subagent bridge for Codex, developed independently from `dsh-
 
 **[English](README.md) · [中文](README.zh-CN.md)**
 
-**Install:** [quick start from npm](INSTALL.md) · [中文安装教程](INSTALL.zh-CN.md)
+**Install:** [quick start from npm](INSTALL.md) · [中文安装教程](INSTALL.zh-CN.md) · **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 
 ![dsh-codex-subagent architecture: Codex delegates work over loopback MCP to a DSH plugin, which runs parallel workers inside DeepSeek Harness](docs/assets/architecture-en.svg)
 
@@ -22,7 +22,7 @@ This repository retains the original copyright and MIT license notice in [LICENS
 
 A local MCP server hosted by a DSH plugin. Codex (or Claude Code) hands a self-contained task to DeepSeek Harness and gets the finished answer back in one tool call; several workers can run in parallel, each on its own model and project. The plugin also ships a task panel, model routing, optional Codex hooks, a CLI installer, and — new in 2.0 — DSH permission presets with Codex-routed tool approvals.
 
-**Version 2.0.0** is the TypeScript rewrite. It keeps the 1.0 behaviour and adds the CLI installer, permission presets and approval routing. Names, state locations and the default port changed; existing users should read the [upgrade notes](#upgrade-notes-from-1x).
+**Version 2.0** is the TypeScript rewrite. It keeps the 1.0 behaviour and adds the CLI installer, permission presets and approval routing. Names, state locations and the default port changed; existing users should read the [upgrade notes](#upgrade-notes-from-1x).
 
 ## Highlights
 

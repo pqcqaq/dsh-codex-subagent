@@ -8,7 +8,7 @@
 
 **[English](README.md) · [中文](README.zh-CN.md)**
 
-**安装：** [npm 快速安装](INSTALL.zh-CN.md) · [English installation guide](INSTALL.md)
+**安装：** [npm 快速安装](INSTALL.zh-CN.md) · [English installation guide](INSTALL.md) · **更新日志：** [CHANGELOG.md](CHANGELOG.md)
 
 ![dsh-codex-subagent 架构：Codex 经本机回环 MCP 把工作交给 DSH 插件，再由插件调度多个并行的 DSH worker](docs/assets/architecture-zh.svg)
 
@@ -22,7 +22,7 @@
 
 一个由 DSH 插件托管的本机 MCP 服务。Codex（或 Claude Code）把一项自包含的任务交给 DeepSeek Harness，一次工具调用就取回最终答复；多个 worker 可以并行，各自使用自己的模型和项目。插件同时提供任务面板、模型路由、可选的 Codex Hook、CLI 安装器，以及 2.0 新增的 DSH 权限档位与 Codex 侧工具审批路由。
 
-**2.0.0 版**是 TypeScript 重写：保留 1.0 的全部行为，并新增 CLI 安装器、权限档位与审批路由。名称、状态文件位置和默认端口有变化，老用户请先读[从 1.x 升级](#从-1x-升级)。
+**2.0 版**是 TypeScript 重写：保留 1.0 的全部行为，并新增 CLI 安装器、权限档位与审批路由。名称、状态文件位置和默认端口有变化，老用户请先读[从 1.x 升级](#从-1x-升级)。
 
 ## 特性
 

@@ -55,6 +55,7 @@
     "INSTALL.md",
     "INSTALL.zh-CN.md",
     "ORCHESTRATION.md",
+    "CHANGELOG.md",
     "docs/assets/*.svg",
     "LICENSE"
   ],
