@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">dsh-codex-subagent 的 DSH 原生设置页示意图</title>
+  <desc id="desc">DSH 内的 Codex Subagent 设置页示意图，包含通过实时目录选择的模型路由、桥接与审批开关，以及预算控制。</desc>
+  <defs>
+  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#08111e"/><stop offset="0.55" stop-color="#0a1627"/><stop offset="1" stop-color="#0b1a2c"/>
+  </linearGradient>
+  <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#55d9ff"/><stop offset="0.55" stop-color="#70c7ff"/><stop offset="1" stop-color="#7ee8c4"/>
+  </linearGradient>
+  <linearGradient id="accentBlue" x1="0" y1="0" x2="1" y2="0">
+    <stop offset="0" stop-color="#2f6fed"/><stop offset="1" stop-color="#2d95fa"/>
+  </linearGradient>
+  <linearGradient id="markGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#2e8cff"/><stop offset="1" stop-color="#28cfe0"/>
+  </linearGradient>
+  <linearGradient id="hubFill" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#142d4f"/><stop offset="1" stop-color="#0d1c31"/>
+  </linearGradient>
+  <radialGradient id="glowBlue" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#2f7df0" stop-opacity="0.34"/><stop offset="1" stop-color="#2f7df0" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="glowCyan" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#32d6db" stop-opacity="0.20"/><stop offset="1" stop-color="#32d6db" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="glowViolet" cx="50%" cy="50%" r="50%">
+    <stop offset="0" stop-color="#7c5cff" stop-opacity="0.2"/><stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+  </radialGradient>
+  <pattern id="grid" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M44 0H0V44" fill="none" stroke="#78a9dc" stroke-opacity="0.055" stroke-width="1"/>
+  </pattern>
+  <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+    <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#020916" flood-opacity="0.45"/>
+  </filter>
+  <filter id="softShadow" x="-30%" y="-30%" width="160%" height="170%">
+    <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#020916" flood-opacity="0.4"/>
+  </filter>
+  <marker id="arrBlue" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#5caaff"/></marker>
+  <marker id="arrMint" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4de0ad"/></marker>
+<clipPath id="windowClip"><rect x="64" y="232" width="1472" height="680" rx="28"/></clipPath></defs>
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <circle cx="1410" cy="50" r="540" fill="url(#glowBlue)"/><circle cx="150" cy="760" r="470" fill="url(#glowCyan)"/><circle cx="1050" cy="990" r="380" fill="url(#glowViolet)"/>
+  <rect width="1600" height="1000" fill="url(#grid)"/>
+  <g transform="translate(68 49) scale(1.1666666666666667)" fill="none" stroke="#55d9ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" color="#55d9ff"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.3" fill="#163557"/><circle cx="15" cy="17" r="2.3" fill="#163557"/></g>
+  <text x="112" y="73" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="15.5" font-weight="750" fill="#70d8ff" text-anchor="start" letter-spacing="2" opacity="1">DSH 原生设置页  /  由实时目录驱动</text>
+  <text x="64" y="142" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="62" font-weight="800" letter-spacing="-0.8" fill="#edf5ff">在 DSH 设置里点选，<tspan fill="url(#accent)">不用手写 YAML。</tspan></text>
+  <text x="66" y="193" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="24" font-weight="400" fill="#a9bfd8" text-anchor="start" letter-spacing="0" opacity="1">设置 → Codex Subagent：提供方、模型、推理强度、项目与币种都有现成选项，无需输入模型 ID。</text>
+  <g filter="url(#shadow)"><rect x="64" y="232" width="1472" height="680" rx="28" fill="#0b1729" stroke="#2a4868" stroke-width="1.6" /></g>
+  <g clip-path="url(#windowClip)"><rect x="64" y="232" width="1472" height="58" rx="0" fill="#112239" stroke="none" stroke-width="1.5" /><line x1="64" y1="290" x2="1536" y2="290" stroke="#243d5a" stroke-width="1.4" /></g>
+  <circle cx="100" cy="261" r="5.5" fill="#ff6b76" opacity="0.9"/>
+  <circle cx="120" cy="261" r="5.5" fill="#ffc45c" opacity="0.9"/>
+  <circle cx="140" cy="261" r="5.5" fill="#42d8a0" opacity="0.9"/>
+  <text x="166" y="267" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="17" font-weight="550" fill="#a4bed9" text-anchor="start" letter-spacing="0" opacity="1">DSH  /  设置  /  Codex Subagent</text>
+  <rect x="1280" y="246" width="232" height="30" rx="15" fill="#102b2d" stroke="#235e58" stroke-width="1.3" /><text x="1396" y="262" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="14.5" font-weight="650" fill="#7ce8c0" text-anchor="middle" dominant-baseline="central">已保存  ·  热重载</text>
+  <rect x="100" y="316" width="850" height="566" rx="22" fill="#0f2037" stroke="#294563" stroke-width="1.5" />
+  <rect x="130" y="340" width="48" height="48" rx="14" fill="#163557" stroke="#55d9ff" stroke-width="1.2" stroke-opacity="0.32"/><g transform="translate(142 352) scale(1)" fill="none" stroke="#55d9ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" color="#55d9ff"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.3" fill="#163557"/><circle cx="15" cy="17" r="2.3" fill="#163557"/></g>
+  <text x="194" y="374" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="30" font-weight="760" fill="#f2f9ff" text-anchor="start" letter-spacing="0" opacity="1">模型路由</text>
+  <text x="194" y="404" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18" font-weight="400" fill="#8faaca" text-anchor="start" letter-spacing="0" opacity="1">选择器直接读取 DSH 的模型与提供方实时目录。</text>
+  <rect x="130" y="430" width="790" height="54" rx="14" fill="#09172a" stroke="#294563" stroke-width="1.3" />
+  <rect x="134" y="434" width="191.5" height="46" rx="11" fill="url(#accentBlue)" stroke="#4a9bff" stroke-width="1" />
+  <text x="229.75" y="464" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="20" font-weight="750" fill="#ffffff">自动</text>
+  <text x="425.25" y="464" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="20" font-weight="600" fill="#8faaca">手动</text>
+  <text x="620.75" y="464" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="20" font-weight="600" fill="#8faaca">严格</text>
+  <text x="816.25" y="464" text-anchor="middle" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="20" font-weight="600" fill="#8faaca">关闭</text>
+  <text x="134" y="544" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="21" font-weight="600" fill="#dce9f7" text-anchor="start" letter-spacing="0" opacity="1">规划模型</text>
+  <rect x="536" y="514" width="382" height="46" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <text x="556" y="544" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#8fb8de" text-anchor="start" letter-spacing="0" opacity="1">从 DSH 模型目录选择</text>
+  <path d="M892 533l5 5 5-5" fill="none" stroke="#6dcfff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="134" y="612" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="21" font-weight="600" fill="#dce9f7" text-anchor="start" letter-spacing="0" opacity="1">主执行模型</text>
+  <rect x="536" y="582" width="382" height="46" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <text x="556" y="612" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#8fb8de" text-anchor="start" letter-spacing="0" opacity="1">从 DSH 模型目录选择</text>
+  <path d="M892 601l5 5 5-5" fill="none" stroke="#6dcfff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="134" y="680" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="21" font-weight="600" fill="#dce9f7" text-anchor="start" letter-spacing="0" opacity="1">推理强度</text>
+  <rect x="536" y="650" width="382" height="46" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <text x="556" y="680" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#8fb8de" text-anchor="start" letter-spacing="0" opacity="1">仅列出模型支持的档位</text>
+  <path d="M892 669l5 5 5-5" fill="none" stroke="#6dcfff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="132" y1="712" x2="918" y2="712" stroke="#213b57" stroke-width="1.3" />
+  <text x="134" y="744" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="19" font-weight="650" fill="#cfe2f5" text-anchor="start" letter-spacing="0" opacity="1">按任务类型分流</text>
+  <rect x="134" y="758" width="70" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="169" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">coding</text>
+  <rect x="213" y="758" width="138" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="282" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">documentation</text>
+  <rect x="360" y="758" width="58" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="389" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">ui</text>
+  <rect x="427" y="758" width="80" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="467" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">review</text>
+  <rect x="516" y="758" width="92" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="562" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">research</text>
+  <rect x="617" y="758" width="94" height="32" rx="10" fill="#112b45" stroke="#2d5577" stroke-width="1.3" /><text x="664" y="775" font-family="'Cascadia Code', 'JetBrains Mono', Consolas, 'Liberation Mono', monospace" font-size="15" font-weight="600" fill="#9edcff" text-anchor="middle" dominant-baseline="central">complex</text>
+  <text x="134" y="832" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="16" font-weight="400" fill="#7f9dbc" text-anchor="start" letter-spacing="0" opacity="1">不允许手写模型 ID：每个值都来自实时目录</text>
+  <text x="134" y="855" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="16" font-weight="400" fill="#7f9dbc" text-anchor="start" letter-spacing="0" opacity="1">或固定的选项列表。</text>
+  <rect x="980" y="316" width="520" height="282" rx="22" fill="#0f2037" stroke="#294563" stroke-width="1.5" />
+  <text x="1010" y="355" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="28" font-weight="760" fill="#f2f9ff" text-anchor="start" letter-spacing="0" opacity="1">桥接与审批</text>
+  <text x="1010" y="383" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="17" font-weight="400" fill="#8faaca" text-anchor="start" letter-spacing="0" opacity="1">把控制权留在 DSH 与 Codex。</text>
+  <text x="1010" y="433" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="19.5" font-weight="550" fill="#d8e7f6" text-anchor="start" letter-spacing="0" opacity="1">启用桥接</text>
+  <rect x="1410" y="411" width="56" height="30" rx="15" fill="url(#accentBlue)" stroke="#71b7ff" stroke-width="1" />
+  <circle cx="1451" cy="426" r="11" fill="#ffffff" opacity="1"/>
+  <text x="1010" y="477" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="19.5" font-weight="550" fill="#d8e7f6" text-anchor="start" letter-spacing="0" opacity="1">在输入框旁显示任务入口</text>
+  <rect x="1410" y="455" width="56" height="30" rx="15" fill="url(#accentBlue)" stroke="#71b7ff" stroke-width="1" />
+  <circle cx="1451" cy="470" r="11" fill="#ffffff" opacity="1"/>
+  <text x="1010" y="521" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="19.5" font-weight="550" fill="#d8e7f6" text-anchor="start" letter-spacing="0" opacity="1">将审批请求路由至 Codex</text>
+  <rect x="1410" y="499" width="56" height="30" rx="15" fill="url(#accentBlue)" stroke="#71b7ff" stroke-width="1" />
+  <circle cx="1451" cy="514" r="11" fill="#ffffff" opacity="1"/>
+  <text x="1010" y="575" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="15.5" font-weight="400" fill="#7d9dbc" text-anchor="start" letter-spacing="0" opacity="1">保存后热重载插件，无需为修改配置重启。</text>
+  <rect x="980" y="616" width="520" height="266" rx="22" fill="#0f2037" stroke="#294563" stroke-width="1.5" />
+  <text x="1010" y="655" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="28" font-weight="760" fill="#f2f9ff" text-anchor="start" letter-spacing="0" opacity="1">预算与护栏</text>
+  <text x="1010" y="682" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="17" font-weight="400" fill="#8faaca" text-anchor="start" letter-spacing="0" opacity="1">用选择器设定币种与限额。</text>
+  <text x="1010" y="729" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="19.5" font-weight="600" fill="#d5e5f5" text-anchor="start" letter-spacing="0" opacity="1">币种</text>
+  <rect x="1174" y="699" width="336" height="44" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <text x="1194" y="728" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#8fb8de" text-anchor="start" letter-spacing="0" opacity="1">从列表选择</text>
+  <path d="M1474 717l5 5 5-5" fill="none" stroke="#6dcfff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1010" y="780" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18" font-weight="400" fill="#88a9c9" text-anchor="start" letter-spacing="0" opacity="1">每日限额</text>
+  <text x="1246" y="780" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18" font-weight="400" fill="#88a9c9" text-anchor="start" letter-spacing="0" opacity="1">单任务限额</text>
+  <rect x="1010" y="791" width="218" height="44" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <rect x="1246" y="791" width="224" height="44" rx="12" fill="#0a1a2d" stroke="#2b4d70" stroke-width="1.35" />
+  <text x="1026" y="819" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#7f9fbe" text-anchor="start" letter-spacing="0" opacity="1">不限额</text>
+  <text x="1262" y="819" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18.5" font-weight="400" fill="#7f9fbe" text-anchor="start" letter-spacing="0" opacity="1">不限额</text>
+  <text x="1010" y="860" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="15.5" font-weight="400" fill="#7b9bbb" text-anchor="start" letter-spacing="0" opacity="1">币种选项来自标准列表。</text>
+  <g filter="url(#softShadow)"><rect x="78" y="938" width="26" height="26" rx="13" fill="#123a34" stroke="#2b8a76" stroke-width="1.2" /></g>
+  <path d="M85 951l4 4 8-9" fill="none" stroke="#6ff0c1" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="116" y="958" font-family="Inter, 'Segoe UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', Arial, sans-serif" font-size="18" font-weight="400" fill="#8daac8" text-anchor="start" letter-spacing="0" opacity="1">修改经 configEditor 校验修订号后保存，并热重载插件；不会覆盖别处的并发编辑。</text>
+</svg>

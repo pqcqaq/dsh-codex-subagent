@@ -7,6 +7,8 @@
 
 **[English](README.md) · [中文](README.zh-CN.md)**
 
+![dsh-codex-subagent 架构：Codex 经本机回环 MCP 把工作交给 DSH 插件，再由插件调度多个并行的 DSH worker](docs/assets/architecture-zh.svg)
+
 ## 项目来源与身份
 
 本项目基于 **[Dogtiti/dsh-subagent-bridge](https://github.com/Dogtiti/dsh-subagent-bridge)** 二次开发，以其 v1.0.0 实现为起点。原项目由 [Dogtiti](https://github.com/Dogtiti) 创建，采用 MIT 许可证。感谢原作者的设计与实现，为本衍生项目奠定了基础。
@@ -139,6 +141,8 @@ dsh-codex-subagent mcp-call ping --json
 ## DSH 设置页
 
 重启 DSH 并加载本插件后，打开 **设置 → Codex 子代理**。设置页由插件通过 DSH 的 `settings.section` 插槽注册；即使暂时关闭了桥接，也可以从这里重新启用。
+
+![DSH 中的 Codex 子代理原生设置页：从实时目录选择模型、桥接与审批开关、预算控制](docs/assets/settings-zh.svg)
 
 - **桥接与审批**：启用桥接、在输入框旁显示任务入口、把 DSH 审批请求转交给 Codex。
 - **模型分工**：用单选卡片选择自动、手动、严格或关闭模式；主持者和主执行模型从 DSH 当前注册的提供方/模型目录中选择，推理强度只列出模型实际支持的档位。按任务类型的覆盖路由、并行任务数、修订轮次、工具集、独立复核与升级开关也都在此设置。
@@ -326,15 +330,7 @@ dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 
 ## 工作原理
 
-```
-Codex / Claude Code
-  │ 经回环走 MCP
-  ▼
-DSH 中的 dsh-codex-subagent 插件 ── workers ──▶ DSH 会话 / agent
-  │  tools → api → registry (workers.json)            │
-  │  hooks → /api/codex-subagent（面板，仅本机）       ▼
-  └─ 与 DSH 共享同一会话事件流 ◀── 模型 + 工具 + 验收
-```
+![任务生命周期：Codex 委派、桥接器路由、DSH 执行、Codex 收取结果。需要审批时暂停 worker，由 Codex 决定允许一次或拒绝——绝不静默放行。](docs/assets/workflow-zh.svg)
 
 插件行加载时启动 MCP 服务。每次工具调用先校验参数、解析 worker，再通过 `ctx` 与 DSH 宿主交互（agents、sessions、模型选择、工具、事件），然后等待 DSH 会话事件。面板路由只对本机 owner 开放，返回与工具相同的状态和历史。
 
@@ -391,6 +387,8 @@ npm run test:codex    # 可选：对安装的 Codex CLI 做 Hook 检查
 ```
 
 源码是 TypeScript：`src/`、根目录 `index.ts` / `client.ts`；构建产出 `dist/`，它是唯一发布的产物且自包含（面板资源、locale、skills、`cordis.patch.yml` 以及重写过的 `dist/package.json`）。`dist/` 由 `npm run build` 生成，不纳入版本库。测试从 `dist/index.js` 导入，所以务必先构建再跑。所有 TypeScript 源码均采用严格类型检查；测试套件还会拒绝源码中的 `any`、`unknown` 以及 TypeScript 抑制指令。
+
+中英文 README 插图由 `docs/illustrations/build.mjs` 生成到 `docs/assets/`，可运行 `npm run docs:illustrations` 重新生成。请修改生成脚本，不要手改生成的 SVG。
 
 ## 相关 DSH 插件（上游生态）
 

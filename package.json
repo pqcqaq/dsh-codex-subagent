@@ -49,6 +49,7 @@
     "README.md",
     "README.zh-CN.md",
     "ORCHESTRATION.md",
+    "docs/assets/*.svg",
     "LICENSE"
   ],
   "engines": {
@@ -64,6 +65,7 @@
     "pack:release": "npm run build && node integration/pack.mjs",
     "test:compat": "node integration/runtime-matrix.mjs",
     "test:codex": "node --test integration/codex-runtime.mjs",
+    "docs:illustrations": "node docs/illustrations/build.mjs",
     "prepack": "npm run build"
   },
   "dsh": {
