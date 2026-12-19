@@ -293,6 +293,8 @@ dsh_answer({ worker: "api", answers: { "q-1": { selected: ["PostgreSQL"], custom
 dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
+The bridge registers its answerer on the worker's scoped DSH session ahead of DSH's own Web UI question handler, so the question is reported to Codex instead of being claimed by the browser UI and left waiting there. Questions in other DSH sessions still go to the host UI.
+
 `assumptionPolicy` adds project-specific rules ("when in doubt …"). On older hosts that do not emit interactive questions, workers cannot ask; `dsh_wait` returns `timeout` or `running` and the worker may still be waiting. DSH 0.3 exposes the question tool; DSH 0.2 does not.
 
 ## Configuration

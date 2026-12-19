@@ -4,6 +4,17 @@
 
 > 1.x 属于上游 [Dogtiti/dsh-subagent-bridge](https://github.com/Dogtiti/dsh-subagent-bridge)。2.0.0 起，本项目以严格 TypeScript 独立重写和维护；升级前请阅读 README 中的「从 1.x 升级」。
 
+## [2.0.2] - 2026-12-19
+
+### 修复
+
+- **Worker 的 `ask_user_question` 现在会交给 Codex 回答。** DSH 的 Web 问题处理器会先注册并挂起等待，导致桥的会话级回答器收不到请求，`dsh_answer` 返回 `answered: false`。桥现在把 worker 作用域的回答器注册在问题请求瀑布的最前面，先接管自己 worker 的问题并通过 `pendingQuestion` 交给 Codex；其他会话仍交给宿主原有的问题处理器。
+- 新增模拟 DSH 问题请求顺序的回归测试，并在真实 DSH worker 上验证了 `dsh_task` 暂停提问 → `dsh_answer` 选择用户答案 → `dsh_wait` 返回 worker 最终答复的完整链路。
+
+### 验证
+
+- 类型检查、构建通过；测试 209 项：208 通过、1 跳过（上游 `/bin/sh` 夹具在 Windows 上跳过）、0 失败。
+
 ## [2.0.1] - 2026-12-18
 
 ### 修复

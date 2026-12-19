@@ -98,7 +98,7 @@ export function apply(ctx: PluginContext, config: Parameters<typeof resolveSetti
 
 export { createApi } from './src/api.js'
 export { createBridgeServer, handleJsonRpc } from './src/http.js'
-export { pendingQuestion } from './src/questions.js'
+export { attachQuestionAnswerer, pendingQuestion } from './src/questions.js'
 export { operationReport, sumUsage } from './src/operations.js'
 export { saveWorkers, loadWorkers } from './src/registry.js'
 export { Config } from './src/settings.js'

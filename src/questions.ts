@@ -191,7 +191,15 @@ export function attachQuestionAnswerer(state: BridgeState, agent?: AgentLike | n
     })
   }
   try {
-    const off = context.on('user-questions/request', handler)
+    /*
+     * DSH's Web UI registers its own `user-questions/request` waterfall
+     * answerer first and holds the request open until a browser user replies.
+     * Our worker is driven from Codex, not from that UI, so an appended
+     * listener would never receive the request. Prepend to claim questions for
+     * bridge-owned operations before the UI answerer; unrelated sessions still
+     * fall through via `next()`.
+     */
+    const off = context.on('user-questions/request', handler, { prepend: true })
     answerers.set(sessionId, typeof off === 'function' ? off : () => {})
   } catch {
     /* An older Host without the waterfall: the continued-state path still works. */

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
-import { createApi, createBridgeServer, handleJsonRpc, pendingQuestion, saveWorkers, sumUsage, operationReport } from '../dist/index.js'
+import { attachQuestionAnswerer, createApi, createBridgeServer, handleJsonRpc, pendingQuestion, saveWorkers, sumUsage, operationReport } from '../dist/index.js'
 
 const SESSION_ID = 'session-test'
 const TOKEN = 'k'.repeat(32)
@@ -1195,6 +1195,50 @@ test('an open question is answered through the waterfall waiter, not the continu
   assert.equal(result.answered, true)
   assert.deepEqual(resolved, { answers: [{ id: 'q1', selected: ['A'] }] })
   assert.equal(state.openQuestions.has('session-open'), false)
+})
+
+test('the bridge answerer runs before a Web UI answerer registered earlier', async () => {
+  const host = workerHost({ agentStatus: 'running' })
+  const state = host.state
+  host.make('session-order')
+  activeQuestion(state, 'session-order')
+  /*
+   * Cordis waterfall listeners run in registration order. The real DSH Web UI
+   * registers its answerer before the bridge polls the worker; that listener
+   * holds the question until a human clicks in the browser. Model that here:
+   * the UI listener can never settle, so a bridge listener appended late
+   * starves forever. `{ prepend: true }` must put the bridge in front of it.
+   */
+  const hooks = []
+  const ui = () => Promise.resolve({ answers: [{ id: 'q1', selected: ['browser'] }] })
+  hooks.push(ui)
+  const agent = {
+    id: 'session-order',
+    ctx: {
+      on(event, listener, options) {
+        assert.equal(event, 'user-questions/request')
+        if (options?.prepend === true) hooks.unshift(listener)
+        else hooks.push(listener)
+        return () => {}
+      },
+    },
+  }
+  attachQuestionAnswerer(state, agent)
+  assert.notEqual(hooks[0], ui, 'bridge listener must be prepended before the existing UI listener')
+  assert.equal(hooks.length, 2)
+
+  const request = { questions: [{ id: 'q1', question: '选哪个？', options: [{ label: 'A' }, { label: 'B' }] }] }
+  const invoke = (index) => index >= hooks.length
+    ? Promise.resolve({ answers: [] })
+    : hooks[index](request, () => invoke(index + 1))
+  const pending = invoke(0)
+  assert.equal(state.openQuestions.has('session-order'), true, 'bridge waiter should own the pending question')
+  assert.equal(pendingQuestion(host.ctx, 'session-order', state)?.callId, 'open:session-order')
+
+  const result = await host.api.answer({ worker: 'session-order', answers: [{ id: 'q1', selected: ['A'] }] })
+  assert.equal(result.answered, true)
+  assert.deepEqual(await pending, { answers: [{ id: 'q1', selected: ['A'] }] })
+  assert.equal(state.openQuestions.has('session-order'), false)
 })
 
 test('delegated tasks carry the standing assumption policy', async () => {

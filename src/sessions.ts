@@ -35,7 +35,11 @@ export interface AgentModelLike {
 
 /** The minimal waterfall surface of a live agent context used for questions. */
 export interface AgentContextLike {
-  on?(event: 'user-questions/request', listener: UserQuestionsHandler): (() => void) | undefined
+  on?(
+    event: 'user-questions/request',
+    listener: UserQuestionsHandler,
+    options?: { prepend?: boolean },
+  ): (() => void) | undefined
   on?(event: string, listener: (...args: object[]) => void): (() => void) | undefined
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@pqcqcqc/dsh-codex-subagent",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "type": "module",
   "description": "TypeScript DeepSeek Harness subagent bridge for Codex: MCP server, CLI, worktrees, workflows, permissions and Codex-routed approvals.",
   "keywords": [

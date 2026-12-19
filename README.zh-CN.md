@@ -293,6 +293,8 @@ dsh_answer({ worker: "api", answers: { "q-1": { selected: ["PostgreSQL"], custom
 dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 ```
 
+桥会把回答器注册在 worker 所属 DSH 会话的问题处理器最前面，抢在 DSH 自带的 Web 界面处理器之前把问题交给 Codex，而不是被浏览器端接管后一直等待；其他 DSH 会话的问题仍然交给宿主界面。
+
 `assumptionPolicy` 用来追加项目专属规则（“拿不准时……”）。在不会发出交互式问题的旧宿主上，worker 无法提问；`dsh_wait` 返回 `timeout` 或 `running`，worker 可能仍在等待。DSH 0.3 提供问题工具；DSH 0.2 没有。
 
 ## 配置
