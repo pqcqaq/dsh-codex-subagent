@@ -9,6 +9,7 @@ import { loadWorkers } from './src/registry.js'
 import { resolveSettings } from './src/settings.js'
 import { nativeSettingsRoute } from './src/native-settings.js'
 import { createBridgeState } from './src/registry.js'
+import { claimRuntime, hasLiveRuntime } from './src/handoff.js'
 import type { BridgeState, HostContext } from './src/types.js'
 
 export const name = 'codex-subagent'
@@ -34,38 +35,45 @@ export function apply(ctx: PluginContext, config: Parameters<typeof resolveSetti
   }
   if (settings.enabled !== true) return
 
-  const state: BridgeState = createBridgeState({
+  const runtime = claimRuntime(settings, () => createBridgeState({
     reserved: new Map<string, string>(),
     openQuestions: new Map(),
     questionAnswerers: new Map(),
-  })
+  }))
+  const state: BridgeState = runtime.state
   const api = createApi(ctx, state, settings, { deferApprovals: true })
   ctx.effect(() => {
     let bridge: ReturnType<typeof createBridgeServer> | undefined
     let release: (() => Promise<void>) | undefined
     let online = false
-    const cleanup = async () => {
+    let stopping = false
+    let cleaning: Promise<void> | undefined
+    const cleanup = (): Promise<void> => {
       online = false
-      state.approvalCleanup?.()
-      await bridge?.close()
-      await state.saving
-      await release?.()
+      return cleaning ??= (async () => {
+        state.approvalCleanup?.()
+        await bridge?.close()
+        await state.saving
+        await release?.()
+      })()
     }
     const ready = (async () => {
       release = await claimFiles(settings)
-      if (state.disposed) return
+      if (state.disposed || stopping) return
       const token = await loadOrCreateToken(settings.endpointFile)
-      if (state.disposed) return
-      bridge = createBridgeServer({ api, token, port: settings.port, isReady: () => online && !state.disposed })
+      if (state.disposed || stopping) return
+      bridge = createBridgeServer({ api, token, port: settings.port, isReady: () => online && !stopping && !state.disposed })
       await bridge.listen()
-      if (state.disposed) return
-      await loadWorkers(settings, state)
+      if (state.disposed || stopping) return
+      /* An HMR successor adopts the complete in-memory runtime. Reading the
+       * disk snapshot here would replace live records and cancel waiters. */
+      if (!runtime.adopted) await loadWorkers(settings, state)
       if (state.registryError) throw new Error(state.registryError)
-      if (state.disposed) return
+      if (state.disposed || stopping) return
       await writeEndpointFile(settings.endpointFile, {
         url: bridge.url, port: bridge.port, token, pid: process.pid, startedAt: new Date().toISOString(),
       })
-      if (state.disposed) return
+      if (state.disposed || stopping) return
       ctx.on?.('session/event', (
         session: Parameters<typeof onSessionEvent>[3],
         event: Parameters<typeof onSessionEvent>[4],
@@ -79,19 +87,19 @@ export function apply(ctx: PluginContext, config: Parameters<typeof resolveSetti
       online = true
       ctx.logger?.info?.(`dsh-codex-subagent: MCP endpoint on http://127.0.0.1:${bridge.port}/mcp`)
     })().catch(async error => {
-      state.disposed = true
+      stopping = true
       await cleanup()
+      runtime.release(runtime.adopted || hasLiveRuntime(state))
       const message = error instanceof Error ? error.message : String(error)
       ctx.logger?.warn?.(`dsh-codex-subagent: could not start on port ${settings.port}: ${message}`)
     })
     return async () => {
-      state.disposed = true
-      for (const off of state.scopedTools?.values() ?? []) off()
-      state.scopedTools?.clear()
-      for (const waiter of state.openQuestions?.values() ?? []) waiter.fail(new Error('Bridge stopped'))
-      for (const off of state.questionAnswerers?.values() ?? []) off()
+      stopping = true
       await ready
       await cleanup()
+      /* Keep live in-memory state during DSH's hot-reload handoff window.
+       * With no successor the lease timer performs final cancellation. */
+      runtime.release(hasLiveRuntime(state))
     }
   }, 'dsh-codex-subagent: mcp endpoint')
 }

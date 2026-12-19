@@ -165,6 +165,8 @@ dsh-codex-subagent mcp-call ping --json
 
 页面通过 `configEditor` 把更改写回当前 profile 的 `codex-subagent` 条目并热重载，不需要手工编辑 YAML。写入带乐观修订校验：如果配置已在别处改动，页面会提示刷新而不是覆盖。旧的本机仪表盘设置也同步改为目录驱动的模型与推理强度下拉框。
 
+热重载发生在同一个 DSH Host 进程内，不会重启 Host。插件会把运行中的 worker、会话引用、待回答的问题和待处理审批移交给新实例，因此保存设置后仍可用原来的 worker 名称继续 `dsh_answer`、`dsh_decide_approval`、`dsh_wait` 或查看结果。只有宿主进程真正退出、插件被禁用或卸载时才会终止这些等待者。设置保存后短暂重连 MCP 属于正常现象。
+
 ## 连接 Codex
 
 `dsh-codex-subagent install` 会自动注册：
@@ -344,6 +346,7 @@ dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 - **并发。** `maxWorkers` 个槽位由桥管理的所有 worker 共享；spawn 出来的 worker 在本轮结束后仍占槽，直到 `dsh_close`（或空闲超过 `workerTtlMs`）。阻塞中的 `dsh_task` 等待者不额外占槽；进行中的 spawn 会在第一次 await 之前先占位，避免并行 spawn 超额。
 - **工作区去重。** `workspace: true`（或指定标题）会为规范化后的 `cwd` 创建或复用 DSH 项目。同一标题只能对应一个目录：若该标题已被另一个路径占用，桥不会创建第二个项目，而是返回 `skipped: true, reason: "duplicate-title"` 以及已有项目的路径。项目写入按宿主串行化，避免并行 spawn 竞争；省略 `workspace` 时只复用已有项目。
 - **持久化。** 结果保存在 `workers.json`（最近 200 个操作），重启后仍在；未回答的问题和待处理审批永不自动放行。审批决定保留最近 200 条审计。
+- **配置热重载。** 在 DSH 设置页或插件配置里保存更改只替换插件实例，不杀死 Host 内的 worker。内存中的活动状态会移交给新实例；MCP 监听、Token 与已登记的 worker 名称保持不变。连续修改配置同样适用。
 - **安全。** MCP 监听只绑定 `127.0.0.1`；每个请求都要携带本次安装的令牌，比较使用常量时间；含令牌的文件（`endpoint.json`、`workers.json`、Codex `config.toml`）以 `0600` 写入。Hook 命令只带插件自有的参数标记，不含令牌。不要提交或粘贴 `endpoint.json` 或 MCP URL。
 
 ## 工作原理
@@ -366,6 +369,7 @@ dsh_wait({ targets: ["api"], timeoutMs: 240000 })
 
 - `workers.json` 原子写入（`0600`，临时文件加重命名），是 worker、操作、每日用量、偏好、游标、基线和审批审计的事实来源。文件损坏会报错，不会静默重置。
 - DSH 或桥重启后，worker 按存储的 id 重新挂到会话；worker 不再运行时，该轮报告为 `closed`/`offline`/`not_found`，不会被重新投递。关闭时尚未回答的问题等待者以 `Bridge stopped` 失败，之后以 `cancelled` 出现。
+- 修改插件配置触发的热重载不会丢失上述活动状态，也不会取消正在等待的提问或审批。真正停止插件（禁用、卸载或退出 Host）时才会停止旧监听，并在没有接替实例的短暂交接窗口结束后取消等待者。
 - `dsh_wait` 超时不会取消 worker；用相同 targets 再次调用 `dsh_wait` 即可。只有 `dsh_cancel` 会取消当前轮，且会报告取消是否已确认。
 - `dsh_status` 与 `dsh_logs` 显示每个 worker 最近 50 条范围内的活动事件；`dsh_result` / `dsh_read_result` 即使答复已被别的调用取走，也能读取保留的答复。
 - 桥拒绝在同一个 `workers.json` 上启动第二个实例；端点文件里的 pid 让 `status` 与 `doctor` 报告上一个进程是否存活。

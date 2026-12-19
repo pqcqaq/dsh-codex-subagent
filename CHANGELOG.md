@@ -4,6 +4,18 @@
 
 > 1.x 属于上游 [Dogtiti/dsh-subagent-bridge](https://github.com/Dogtiti/dsh-subagent-bridge)。2.0.0 起，本项目以严格 TypeScript 独立重写和维护；升级前请阅读 README 中的「从 1.x 升级」。
 
+## [2.0.3] - 2026-12-19
+
+### 修复
+
+- **修改配置不再丢失正在运行的 worker。** DSH 按条目热重载插件时，会先释放旧实例再加载新实例。桥现在在同一 Host 进程内短暂保留完整的内存状态（worker、operation、用量、仅存在内存中的会话引用、待回答问题和待审批闭包），由新实例接管；不再用磁盘快照覆盖实时状态，也不会在旧实例 disposer 执行时取消原来的提问等待者或工具调用。
+- 配置热重载期间仅停止旧的 MCP 监听和旧审批监听器；新实例继续提供同一端点的服务，并复用原始等待者。真正卸载、禁用或没有新实例接管的 4 秒交接窗口结束后，才按原规则取消待处理问题和审批。完整 Host 重启仍走持久化恢复与安全拒绝流程。
+- 新增热重载交接回归测试：待回答的 `ask_user_question` 可由新实例的 `dsh_answer` 结清，待决审批可由新实例的 `dsh_decide_approval` 结清；最终停用后等待者才被取消。
+
+### 验证
+
+- 类型检查、构建通过；测试 211 项：210 通过、1 跳过（上游 `/bin/sh` 夹具在 Windows 上跳过）、0 失败。
+
 ## [2.0.2] - 2026-12-19
 
 ### 修复
@@ -41,5 +53,7 @@
 - `dsh-codex-subagent` CLI：`install`、`status`、`doctor`、`uninstall`，以及与 MCP 对齐的 23 个工具快捷命令。
 - 中英文 README、安装教程、编排说明和 6 张双语项目插图。
 
+[2.0.3]: https://github.com/pqcqaq/dsh-codex-subagent/compare/v2.0.2...v2.0.3
+[2.0.2]: https://github.com/pqcqaq/dsh-codex-subagent/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/pqcqaq/dsh-codex-subagent/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/pqcqaq/dsh-codex-subagent/releases/tag/v2.0.0

@@ -475,13 +475,24 @@ export function installApprovals(
     } catch { /* ignore */ }
   }
   state.approvalRouting = installed ? route : 'unavailable'
+  let cleaned = false
   const cleanup = (): void => {
+    if (cleaned) return
+    cleaned = true
     try {
       if (typeof off === 'function') off()
     } catch { /* ignore */ }
     off = () => {}
-    disposeApprovals(state, 'bridge stopped')
-    state.approvalRouting = 'unavailable'
+    /* A configuration edit hot-reloads the plugin. The old listener must stop
+     * taking new requests, but approvals already raised through it still
+     * belong to this worker. Keep their waiters alive so the replacement
+     * instance (sharing the runtime state) can resolve them. Final retirement
+     * calls disposeApprovals explicitly. */
+    if (state.approvalCleanup === cleanup) {
+      state.approvalCleanup = undefined
+      state.approvalRoutingInstalled = false
+      state.approvalRouting = 'unavailable'
+    }
   }
   state.approvalCleanup = cleanup
   if (typeof ctx.effect === 'function') {

@@ -165,6 +165,8 @@ After restarting DSH and loading the plugin, open **Settings → Codex Subagent*
 
 The page saves through `configEditor` to the current profile's `codex-subagent` entry and hot-reloads the plugin; there is no YAML to edit by hand. Writes use an optimistic revision check, so an edit made elsewhere produces a refresh prompt instead of being overwritten. The legacy local dashboard settings use the same catalog-backed model and reasoning-effort selects.
 
+Hot reload happens inside the same DSH Host process; the Host is not restarted. The plugin hands its running workers, session references, unanswered questions and pending approvals to the replacement instance, so after saving settings you can keep using the same worker names with `dsh_answer`, `dsh_decide_approval`, `dsh_wait` and result tools. Those waiters are terminated only when the Host process really exits or the plugin is disabled or removed. A brief MCP reconnect while the new instance starts listening is expected.
+
 ## Connect Codex
 
 `dsh-codex-subagent install` registers the server automatically:
@@ -344,6 +346,7 @@ Settings are the `config` object of the plugin row in the profile's `cordis.patc
 - **Concurrency.** `maxWorkers` slots are shared by every worker the bridge manages; a spawned worker keeps its slot after its turn ends until `dsh_close` (or until it has been idle for `workerTtlMs`). Blocking `dsh_task` waiters do not consume another slot, and an in-flight spawn reserves one before its first await so parallel spawns cannot overshoot the limit.
 - **Workspace dedupe.** `workspace: true` (or a title) creates or reuses the DSH project for the canonical `cwd`. A project title can only name one directory: if the requested title is already used by a different path, the bridge does not create a second project and reports `skipped: true, reason: "duplicate-title"` with the existing project's path. Project writes are serialised per host to keep parallel spawns from racing; omit `workspace` to only reuse an existing project.
 - **Persistence.** Results are retained in `workers.json` (last 200 operations), results survive restarts, and unanswered questions and pending approvals never auto-allow. Approval decisions keep the last 200 audit entries.
+- **Configuration hot reload.** Saving changes in the DSH settings page or plugin config replaces only the plugin instance; it does not kill workers in the Host. Live in-memory state is handed to the new instance, while the MCP listener generation, token and registered worker names survive. This also applies across consecutive config edits.
 - **Security.** The MCP listener binds `127.0.0.1` only; every request needs the per-install token, compared in constant time; files containing it (`endpoint.json`, `workers.json`, Codex `config.toml`) are written `0600`. The hook command carries only a plugin-owned argv marker, never the token. Never commit or paste `endpoint.json` or the MCP URL.
 
 ## How it works
@@ -366,6 +369,7 @@ For skill-based delegation, the repository includes `skills/deepseek-worker/SKIL
 
 - `workers.json` is written atomically (`0600`, temp file + rename) and is the source of truth for workers, operations, daily usage, preferences, cursors, baselines and approval audit. A corrupt file is reported rather than silently reset.
 - After a DSH or bridge restart, workers are reattached to their sessions by stored ids; a turn whose worker is no longer running is reported as `closed`/`offline`/`not_found` instead of being redispatched. In-flight question waiters fail with `Bridge stopped` on shutdown and come back as `cancelled`.
+- A hot reload triggered by editing plugin settings does not discard enabled workers or cancel questions and approvals that are already waiting. Only a real stop (disable, uninstall or Host exit) closes the old listener; waiters are cancelled when a short handoff window expires without a replacement instance.
 - A timed-out `dsh_wait` does not cancel the worker; call `dsh_wait` again with the same targets. Only `dsh_cancel` cancels the active turn, and it reports whether the cancel was confirmed.
 - `dsh_status` and `dsh_logs` expose the last 50 scoped events per worker; `dsh_result` / `dsh_read_result` read the retained answer, even after another call consumed it.
 - The bridge refuses to start a second instance on the same `workers.json`; the endpoint file's pid lets `status` and `doctor` report whether the previous process is still alive.
